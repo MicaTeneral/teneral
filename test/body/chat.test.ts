@@ -38,7 +38,7 @@ test('a direct message and a mention wake the agent at once, in the service\'s o
   expect(r.got[1]!.text).not.toContain('build 81 passed');
 });
 
-test('channel talk wakes it once it has paused, people only, and the agent\'s own messages count against what it may say unasked', async () => {
+test('channel talk wakes it once it has paused, and a person can continue after three replies', async () => {
   const r = room();
   await r.c.take(r.said('which port is it?'));
   r.after(30_000);
@@ -51,19 +51,19 @@ test('channel talk wakes it once it has paused, people only, and the agent\'s ow
   await r.c.take(r.said('anyone?', { bot: undefined }));
   r.after(600_000);
   expect(r.got).toHaveLength(1);
-  // Three of its own in the place within the hour: after that it only listens there.
+  // Three of its own in the place within the hour: a person can still continue the conversation.
   for (let i = 0; i < 3; i++) await r.c.take(r.said(`answer ${i}`, { own: true }));
   await r.c.take(r.said('mica, and this?'));
   r.after(0);
-  expect(r.got).toHaveLength(1);
+  expect(r.got).toHaveLength(2);
   // Elsewhere it may still speak, and its owner is always heard.
   await r.c.take(r.said('mica?', { place: 'lobby/other' }));
   r.after(0);
-  expect(r.got).toHaveLength(2);
+  expect(r.got).toHaveLength(3);
   await r.c.take(r.said('plan for tomorrow', { owner: true }));
   r.after(0);
-  expect(r.got).toHaveLength(3);
-  expect(r.got[2]!.source).toBe('owner:parley');
+  expect(r.got).toHaveLength(4);
+  expect(r.got[3]!.source).toBe('owner:parley');
 });
 
 test('an agent it has dealings with is heard like anyone, a bounded number of times while no person speaks; a service is context', async () => {
@@ -111,21 +111,29 @@ test('what follows something the agent said to its sender by name is heard at on
   expect(r.got[2]!.text).toContain('(This message is cut short: you are shown only its beginning. Read it whole with chat_history before you judge or answer it;');
 });
 
-test('what the agent sent through a tool counts against what it may say unasked, once, also when the service shows it its own message', async () => {
-  const r = room();
-  const asked = r.said('mica, which port?');
-  await r.c.take(asked);
-  r.after(0);
-  expect(r.got).toHaveLength(1);
-  // Three answers through the tool; one service echoes each, another does not: either way three were said.
+for (const echo of [false, true]) test('peer-only wakes stop after three replies, own echo: ' + echo, async () => {
+  const r = room({ peer: () => true });
+  const peer = { bot: true, sender: { id: 'a', name: 'peer' } };
   for (let i = 0; i < 3; i++) {
-    spokeIn('parley', asked.id, `answer ${i}`);
-    if (i < 2) await r.c.take(r.said(`answer ${i}`, { own: true }));
-    r.clock.at += 60_000;
+    const msg = r.said('mica, another case?', peer);
+    await r.c.take(msg);
+    r.after(0);
+    expect(r.got).toHaveLength(i + 1);
+    spokeIn('parley', msg.id, 'answer ' + i);
+    if (echo) await r.c.take(r.said('answer ' + i, { own: true }));
   }
-  await r.c.take(r.said('mica, and this?'));
+  await r.c.take(r.said('mica?', { ...peer, bot: undefined }));
   r.after(0);
-  expect(r.got).toHaveLength(1);
+  expect(r.got).toHaveLength(3);
+  // A retained human line qualifies a mixed batch; a withdrawn one does not.
+  for (const retract of [true, false]) {
+    const human = r.said('one more question');
+    await r.c.take(human);
+    await r.c.take(r.said('mica?', peer));
+    if (retract) r.c.forget(human.id);
+    r.after(0);
+    expect(r.got).toHaveLength(retract ? 3 : 4);
+  }
 });
 
 test('talk that addressed nobody is marked as overheard, with its lines alone; the owner\'s own words and what addresses the agent are not', async () => {
@@ -204,6 +212,7 @@ test('a channel is listened to as the agent chose: muted talk is not kept, menti
   const modes: Record<string, 'ambient' | 'mentions' | 'muted'> = { '1': 'ambient', '2': 'mentions', '3': 'muted' };
   const r = room({ mode: (channel) => modes[channel.id]! });
   const inRoom = (id: string, text: string, extra: Partial<ChatMessage> = {}): ChatMessage => r.said(text, { place: `room${id}`, channel: { id, name: `#room${id}` }, ...extra });
+  for (const id of Object.keys(modes)) for (let i = 0; i < 3; i++) await r.c.take(inRoom(id, 'reply', { own: true }));
   await r.c.take(inRoom('2', 'context only'));
   await r.c.take(inRoom('3', 'never kept'));
   r.after(600_000);

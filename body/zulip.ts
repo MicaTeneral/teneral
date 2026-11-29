@@ -151,7 +151,7 @@ export function zulipPoller(o: Options, emit: (s: Stimulus) => void) {
   };
   let generation = 0;
   const now = (): number => o.now?.() ?? Date.now();
-  let bots: Set<number> | undefined, botsAt = 0;
+  let botsAt = 0;
   /** Where listening began when nothing had ever been heard: kept in memory, since no stimulus holds it yet. */
   let began = 0;
   // The messages the agent was woken for as addressed to it: an edit of one of those is worth telling it of.
@@ -164,7 +164,7 @@ export function zulipPoller(o: Options, emit: (s: Stimulus) => void) {
   let failures = 0, downSince = 0;
   // When a message wakes the agent and what it is told is the same for every service (body/chat.ts).
   /** Everyone in the organisation by id, from the same list that says who is a bot. */
-  const everyone = new Map<number, { name: string; bot: boolean }>();
+  let everyone: Map<number, { name?: string; bot?: boolean }> | undefined;
   let reach: Credentials | undefined;
   /** Who is subscribed to a stream, as the service says; null when it will not say. */
   async function roster(stream: { id: string }): Promise<{ id: string; name: string; bot?: boolean }[] | null> {
@@ -176,7 +176,7 @@ export function zulipPoller(o: Options, emit: (s: Stimulus) => void) {
       const d = r.ok ? await r.json() as any : undefined;
       if (!Array.isArray(d?.subscribers)) return null;
       return d.subscribers.filter((id: unknown): id is number => Number.isSafeInteger(id) && id !== identity?.id).slice(0, 500)
-        .map((id: number) => ({ id: String(id), name: everyone.get(id)?.name ?? `user ${id}`, ...(everyone.has(id) ? { bot: everyone.get(id)!.bot } : {}) }));
+        .map((id: number) => ({ id: String(id), name: `user ${id}`, ...everyone?.get(id) }));
     } catch { return null; }
   }
   // The poller sets this per pass; toChat captures it before any asynchronous delivery work.
@@ -217,7 +217,7 @@ export function zulipPoller(o: Options, emit: (s: Stimulus) => void) {
       ...(Number.isSafeInteger(m.sender_id) ? { sender: { id: String(m.sender_id), name: text(m.sender_full_name, 200) || `user ${m.sender_id}` } } : {}),
       ...(m.type === 'stream' && typeof m.display_recipient === 'string' ? { where: `#${text(m.display_recipient, 100)}` } : m.type === 'private' ? { where: 'a direct message' } : {}),
       ...(m.type === 'stream' && Number.isSafeInteger(m.stream_id) ? { channel: { id: String(m.stream_id), name: `#${text(m.display_recipient, 100) || m.stream_id}` } } : {}),
-      own: m.sender_id === identity!.id, bot: bots?.has(m.sender_id), owner, mentioned, text: text(m.content, 6000), ...(again ? { again } : {}), current,
+      own: m.sender_id === identity!.id, bot: everyone?.get(m.sender_id)?.bot, owner, mentioned, text: text(m.content, 6000), ...(again ? { again } : {}), current,
       // Zulip's quote-and-reply names the quoted author by a silent mention with their id.
       answers: text(m.content, 6000).includes(`|${identity!.id}** [`),
       line: JSON.stringify({
@@ -323,10 +323,10 @@ export function zulipPoller(o: Options, emit: (s: Stimulus) => void) {
         }
         cursor = Math.max(cursor, noted);
       }
-      if ((o.ambient || o.entered) && (bots === undefined || now() - botsAt > BOTS_REFRESH_MS)) {
+      if ((o.ambient || o.entered) && (everyone === undefined || now() - botsAt > BOTS_REFRESH_MS)) {
         // Who is a bot is the server's to say. Until it has said, nobody is taken for a person and
         // channel talk stays context: a webhook's posts must never be what wakes the agent.
-        botsAt = bots === undefined ? now() - BOTS_REFRESH_MS + BOTS_RETRY_MS : now();
+        botsAt = everyone === undefined ? now() - BOTS_REFRESH_MS + BOTS_RETRY_MS : now();
         try {
           const all = await (o.send ?? fetch)(new URL('/api/v1/users', c.site), {
             headers: { Authorization: 'Basic ' + Buffer.from(c.email + ':' + c.api_key).toString('base64') },
@@ -334,8 +334,11 @@ export function zulipPoller(o: Options, emit: (s: Stimulus) => void) {
           });
           const listed = all.ok ? await all.json() as any : undefined;
           if (Array.isArray(listed?.members)) {
-            bots = new Set(listed.members.filter((m: any) => m?.is_bot === true && Number.isSafeInteger(m.user_id)).map((m: any) => m.user_id as number));
-            for (const m of listed.members) if (Number.isSafeInteger(m?.user_id) && typeof m.full_name === 'string') everyone.set(m.user_id, { name: m.full_name.slice(0, 200), bot: m.is_bot === true });
+            everyone = new Map();
+            for (const m of listed.members) if (Number.isSafeInteger(m?.user_id)) everyone.set(m.user_id, {
+              ...(typeof m.full_name === 'string' ? { name: m.full_name.slice(0, 200) } : {}),
+              ...(typeof m.is_bot === 'boolean' ? { bot: m.is_bot } : {}),
+            });
             botsAt = now();
           }
         } catch { /* asked again in a few minutes */ }
