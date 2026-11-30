@@ -111,6 +111,9 @@ export function clockTick(now: number, at: number | undefined, mayTick: () => bo
   return { source: 'clock', text: `${clockText(new Date(now))} ${todo}` };
 }
 
+/** What the body's own sensors are called in the sources they journal under (`agent:<name>`): no message from the inbox arrives under one of these. */
+const SENSOR_NAMES = new Set(['zulip', 'zulip-reaction', 'rayboard', 'email', 'github', 'workspace']);
+
 /** Messages other agents and programs dropped into this agent's inbox directory. */
 export function inbox(dir: string, id: string, intervalMs = 2000, peersFile?: string): Sensor {
   return (emit) => {
@@ -125,12 +128,11 @@ export function inbox(dir: string, id: string, intervalMs = 2000, peersFile?: st
         archive(dir, arrival.file, 'rejected');
         return;
       }
-      if (e.to !== id) {
-        console.error(`[inbox] set aside ${arrival.file}: addressed to ${e.to}, not ${id}`);
-        archive(dir, arrival.file, 'rejected');
-        return;
-      }
-      const reply = e.replyTo === null ? '' : `, in reply to ${e.replyTo}`;
+      // What lies in this directory was put there for this individual: `to` is what the sender called it,
+      // a peer's name for it or anything a script wrote, never its id, which no sender is told. So it
+      // decides nothing, and is shown when it is not the id, as the sender's word like `from`.
+      const addressed = e.to === id ? '' : `, addressed to ${e.to}`;
+      const reply = `${addressed}${e.replyTo === null ? '' : `, in reply to ${e.replyTo}`}`;
       // The name is display metadata, never sender authentication. A legacy peer named exactly
       // like the id remains supported; an unmapped sender is visibly unknown. Preserve the raw id
       // because replyTo is checked against the archived envelope, not against this label.
@@ -140,7 +142,9 @@ export function inbox(dir: string, id: string, intervalMs = 2000, peersFile?: st
       const label = name ?? e.from;
       const identity = peersFile === undefined ? '' : name !== undefined ? `, from ${e.from}` : ', from unknown sender';
       // Journal first, archive second: a crash in between repeats the message rather than losing it.
-      emit({ source: `agent:${label}`, text: `(message ${e.id}${identity}${reply}) ${e.text}` });
+      // A sender that calls itself what a sensor of this body is called does not get that sensor's source: each of
+      // those reads its own place back from what was journaled under it (body/zulip.ts, body/rayboard.ts).
+      emit({ source: `agent:${SENSOR_NAMES.has(label.toLowerCase()) ? `inbox-${label}` : label}`, text: `(message ${e.id}${identity}${reply}) ${e.text}` });
       archive(dir, arrival.file, 'seen');
     };
     // This runs in a timer, where anything thrown ends the process: a file that vanished between

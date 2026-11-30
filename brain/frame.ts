@@ -6,7 +6,7 @@ import { RESULT_KIND, lastResult } from './exam';
 import { countsOf, healthOf } from './health';
 import { KNOWN_NOTES, knownOf, knownStart, knownStep, type Known } from './known';
 import { putsFrom } from './known-table';
-import { RECENT, lessonPlaces, lessonTextOf, lessonsOf } from './lessons';
+import { RECENT, lessonPlaces, lessonTextOf, lessonsOf, windowWhole } from './lessons';
 import { conversationBefore, lessonsBefore, lessonsFrom } from './lessons-table';
 import type { Placed } from './memory-table';
 import { LATER_NOTES, LINK_NOTES, laterNoteOf, outdatedStretches } from './links';
@@ -35,6 +35,19 @@ import { reply } from './wire';
  */
 export function frameFrom(past: Past, room: number, chosen: Sizes = {}, sees = false, end?: number): Frame {
   if (past.by !== 'store' || past.ray === undefined) return narrow(frameOf(past.standingFrom(0, end), past.known()), room, chosen, sees);
+  try {
+    return framed(past, room, chosen, sees, end);
+  } catch (err) {
+    // The database went away in the middle of it (brain/past.ts says so, and reads the journal through from then on): the
+    // frame is the one the journal gives, the same request. Any other error is this function's own.
+    if (past.by === 'store' && past.ray !== undefined) throw err;
+    return narrow(frameOf(past.standingFrom(0, end), past.known()), room, chosen, sees);
+  }
+}
+
+/** `frameFrom`, asked of the database. */
+function framed(past: Past, room: number, chosen: Sizes, sees: boolean, end: number | undefined): Frame {
+  if (past.ray === undefined) throw new Error('a frame is asked of the database');
   const ray = past.ray;
   const told = past.remembered();
   // The remembered episodes with the running sum of what they count for, and what all episodes count for: sums the database keeps.
@@ -83,9 +96,10 @@ function lessonsText(past: Past, ray: Ray, events: JournalEvent[], whole: boolea
   const ids = lessonPlaces(records);
   const places = ids.length === 0 ? new Map<string, number>() : past.places(ids);
   const all = lessonsOf(records, (id) => places.get(id), Date.parse(last) || Date.now());
-  // What the agent is at now is read in the latest events: more of them are asked for when the part at hand is shorter than that.
+  // What the agent is at is read in the events up to the latest thing said to it (`lessonWindow`): more of them are asked for when the part at hand does not reach that far back.
   let latest = events;
-  for (let back = 4 * RECENT; latest.length < RECENT && !whole; back *= 4) {
+  // Only as many more as the window can need; what the owner took back is not among them, so the count is tried again larger when it falls short.
+  for (let back = events.length + 2 * RECENT; !windowWhole(latest) && !whole; back += Math.max(4 * RECENT, back)) {
     const from = Math.max(0, (end ?? past.count()) - back);
     latest = past.standingFrom(from, end);
     if (from === 0) break;
