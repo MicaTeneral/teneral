@@ -649,7 +649,9 @@ async function smokeOwn(provider: string | undefined, change?: (dir: string) => 
     change(dir);
     next = commitAll(dir, 'candidate');
   }
-  return runGates(dir, seed, next, [], { smoke: true, smokeTimeoutMs: change ? 4000 : 20_000, killGraceMs: 200, provider });
+  // This checks the wire protocol, not four-second startup. Give the intentionally
+  // broken body the same cold-start budget as the healthy control.
+  return runGates(dir, seed, next, [], { smoke: true, smokeTimeoutMs: 20_000, killGraceMs: 200, provider });
 }
 
 test('smoke: this project\'s own body passes under every provider in the table, and with none set', async () => {
