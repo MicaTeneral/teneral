@@ -1,3 +1,4 @@
+import { ToolRefusal } from '../brain/tool-refusal';
 import { readsState } from '../brain/states-table';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -329,16 +330,16 @@ export class Subagents {
   start(nameArg: unknown, task: unknown, hands: unknown = undefined, material: unknown = undefined, kind: { who?: unknown; tier?: unknown; where?: unknown; from?: unknown } = {}): string {
     const name = this.named(nameArg);
     const who = kind.who === undefined || kind.who === '' ? 'own' : kind.who;
-    if (typeof who !== 'string' || !this.drivers.has(who)) throw new Error(`who is one of: ${[...this.drivers.keys()].join(', ')}`);
+    if (typeof who !== 'string' || !this.drivers.has(who)) throw new ToolRefusal(`who is one of: ${[...this.drivers.keys()].join(', ')}`);
     if (who !== 'own') return this.startOther(name, who, task, hands, material, kind);
-    for (const [field, value] of Object.entries({ tier: kind.tier, where: kind.where, from: kind.from })) {
-      if (value !== undefined && value !== '') throw new Error(`${field} is for a worker of another kind (who); a subagent of your own works in a copy of your workspace, on your model`);
+    for (const [field, value] of Object.entries({ where: kind.where, from: kind.from })) {
+      if (value !== undefined && value !== '') throw new ToolRefusal(`${field} is for a worker of another kind (who); a subagent of your own works in a copy of your workspace, on your model`);
     }
-    if (hands !== undefined && hands !== '' && hands !== 'all' && hands !== 'none') throw new Error('hands is all or none');
+    if (hands !== undefined && hands !== '' && hands !== 'all' && hands !== 'none') throw new ToolRefusal('hands is all or none');
     const reader = hands === 'none';
-    if (reader && (typeof material !== 'string' || material.trim() === '' || material.length > MATERIAL_CHARS)) throw new Error(`a subagent without hands is given the material to read, 1 to ${MATERIAL_CHARS} characters: it cannot fetch or open anything itself`);
-    if (!reader && material !== undefined && material !== '') throw new Error('material is for a subagent without hands (hands=none); one with hands reads what it needs itself');
-    if (typeof task !== 'string' || task.trim() === '' || task.length > TASK_CHARS) throw new Error(`a subagent needs a task of 1 to ${TASK_CHARS} characters: it is all it will know`);
+    if (reader && (typeof material !== 'string' || material.trim() === '' || material.length > MATERIAL_CHARS)) throw new ToolRefusal(`a subagent without hands is given the material to read, 1 to ${MATERIAL_CHARS} characters: it cannot fetch or open anything itself`);
+    if (!reader && material !== undefined && material !== '') throw new ToolRefusal('material is for a subagent without hands (hands=none); one with hands reads what it needs itself');
+    if (typeof task !== 'string' || task.trim() === '' || task.length > TASK_CHARS) throw new ToolRefusal(`a subagent needs a task of 1 to ${TASK_CHARS} characters: it is all it will know`);
     if (this.running.has(name) || this.waiting(name) !== undefined) throw new Error(`a subagent named ${name} is ${this.running.has(name) ? 'running' : 'waiting for a place'} already`);
     const branch = branchOf(name);
     // The work of an earlier subagent of this name is never written over: the agent takes it or deletes it first.
@@ -558,17 +559,16 @@ export class Subagents {
   message(nameArg: unknown, text: unknown, tierArg: unknown = undefined): string {
     if (typeof text !== 'string' || text.trim() === '' || text.length > TASK_CHARS) throw new Error(`a message to a subagent is 1 to ${TASK_CHARS} characters`);
     const name = this.named(nameArg);
-    const tier = tierArg === undefined || tierArg === '' ? undefined : tierArg;
-    if (tier !== undefined && !TIERS.includes(tier as Tier)) throw new Error(`tier is one of: ${TIERS.join(', ')}`);
     const live = this.running.get(name)?.subagent ?? this.waiting(name);
     const s = live ?? this.known().get(name);
     if (s === undefined) throw new Error(`no subagent named ${name}`);
     if (s.who === undefined) {
-      if (tier !== undefined) throw new Error('a tier is for a worker of another kind');
       if (live === undefined) throw new Error(`subagent ${name} has ended`);
       appendEvent(join(s.dir, 'journal.jsonl'), this.o.gen, { type: 'stimulus', source: 'terminal', text });
       return `Sent to ${s.name}. It reads it ${this.running.has(s.name) ? 'with its next step' : 'when it starts'}.`;
     }
+    const tier = tierArg === undefined || tierArg === '' ? undefined : tierArg;
+    if (tier !== undefined && !TIERS.includes(tier as Tier)) throw new Error(`tier is one of: ${TIERS.join(', ')}`);
     if (this.running.has(name)) {
       if (tier !== undefined) throw new Error(`${name} is in the middle of a turn, which goes on at the tier it began at: change the tier with a message when it rests`);
       // Its program takes no word in the middle of a turn: kept beside its journal, and its next turn when this one ends.

@@ -215,7 +215,7 @@ test('what is not for another kind is refused in words, and a kind that is not r
   expect(() => start({ who: 'nobody' })).toThrow('who is one of: own, other');
   expect(() => start({ who: 'other', tier: 'huge' })).toThrow('tier is one of: light, standard, heavy');
   expect(() => start({ who: 'other' }, 'none', 'text')).toThrow('a reader with no hands is a subagent of your own');
-  expect(() => start({ tier: 'heavy' })).toThrow('tier is for a worker of another kind');
+  expect(() => start({ where: '/other' })).toThrow('where is for a worker of another kind');
   expect(() => start({ who: 'other', from: 'ghost' })).toThrow('no subagent named ghost to take over from');
   expect(() => l.all.close('ghost', 'taken', 'x')).toThrow('no subagent named ghost');
   // The tool hands all of it through.
