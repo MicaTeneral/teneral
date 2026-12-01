@@ -136,7 +136,9 @@ build() {
   if [ -n "${ONE_DOCKER_ARGS:-}" ]; then read -r -a extra <<<"$ONE_DOCKER_ARGS"; fi
 }
 
+snap_warning_shown=0
 snap_docker() {
+  [ "$snap_warning_shown" -eq 0 ] || return 0
   [ "$(uname -s)" = Linux ] || return 0
   local docker_path
   docker_path="$(command -v docker)" || return 0
@@ -151,6 +153,7 @@ snap_docker() {
       esac
       ;;
   esac
+  snap_warning_shown=1
   cat <<'EOF' >&2
 Snap Docker can be blocked by AppArmor while building or running this container.
 If that happens, use a normally packaged Docker, not a change to this script's security flags.
@@ -530,6 +533,7 @@ setup() {
     echo "./one setup asks questions and needs a terminal." >&2
     return 1
   fi
+  snap_docker
   build
   terminal_env
   local port="${TENERAL_CALLBACK_PORT:-1455}" status=0 full=1 plain=()
