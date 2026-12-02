@@ -1,3 +1,4 @@
+import { dailyOwnCap } from "../brain/budget";
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { RELAUNCH_EXIT } from './launcher';
@@ -27,6 +28,9 @@ if (process.argv[2] === '--prepare') {
     process.exit(1);
   }
 }
+// Reject a bad install setting before supervision: it is not a generation crash.
+try { dailyOwnCap(process.env.TENERAL_OWN_TOKENS_DAY); }
+catch (err) { console.error(`[teneral] ${err instanceof Error ? err.message : String(err)}`); process.exit(1); }
 if (process.argv[2] === '--check') {
   // For the gates (immune/gates.ts, `stemCheck`), on a candidate: everything a start loads is loaded by now,
   // the lines above this one included; what the owner's commands load is loaded here; and the configuration is

@@ -1,4 +1,5 @@
 import { providerFor } from '../brain/providers';
+import { dailyOwnCap } from "../brain/budget";
 import { watchJournal } from "./acceptance";
 import { REFUSED_KIND, SENT_KIND, configuredBudget, shares } from './adaptive-budget';
 import { github, githubRepository, watchedRepositories, githubNotificationPoller, GITHUB_CURSOR_KIND, GITHUB_NOTIFICATION_CURSOR_KIND, type GithubCursor, type GithubNotificationCursor, GITHUB_READS, GITHUB_NOTIFICATION_READS } from './github';
@@ -116,9 +117,7 @@ const heartbeatMinutes = Number(process.env.TENERAL_HEARTBEAT_MINUTES ?? '30');
 // Minutes of the owner's silence after which the agent is at rest, and does what is its own: memories, looking ahead, ticks. Not a number of 0 or more, or not set: the default in heart/coordinator.ts. 0: always.
 const restSet = Number(process.env.TENERAL_REST_MINUTES ?? '');
 const restMs = (process.env.TENERAL_REST_MINUTES?.trim() ?? '') !== '' && restSet >= 0 ? restSet * 60_000 : REST_MINUTES * 60_000;
-// Tokens a day that turns woken by a clock tick may spend. Not positive or not set: no cap.
-const ownSet = Number(process.env.TENERAL_OWN_TOKENS_DAY);
-const ownTokensDay = ownSet > 0 ? Math.floor(ownSet) : null;
+const ownTokensDay = dailyOwnCap(process.env.TENERAL_OWN_TOKENS_DAY);
 // Hours between reports to the owner of what was done on the agent's own. Unset: 24; not positive: none.
 const reportHours = process.env.TENERAL_REPORT_HOURS === undefined ? 24 : Number(process.env.TENERAL_REPORT_HOURS) > 0 ? Number(process.env.TENERAL_REPORT_HOURS) : 0;
 // Characters of the conversation shown as it happened. Not a positive number, or not set: the default in brain/logbook.ts.
