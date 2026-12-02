@@ -167,7 +167,7 @@ test('the checkout the checks ran in is gone afterwards, whether they passed or 
   expect(leftovers(dir)).toEqual({ trees: [], worktrees: 1 });
 });
 
-test('a checkout left behind by a gate run that was killed does not block the next one', async () => {
+test('a foreign checkout does not block a gate and is not swept', async () => {
   const { dir, seed } = makeRepo({ 'body/a.ts': 'a\n' });
   writeFiles(dir, { 'body/a.ts': 'b\n' });
   const next = commitAll(dir, 'change');
@@ -176,7 +176,7 @@ test('a checkout left behind by a gate run that was killed does not block the ne
   writeFiles(stale, { 'junk.txt': 'x\n' });
 
   expect(await runGates(dir, seed, next, [{ gate: 'content', cmd: ['bash', '-c', 'grep -q b body/a.ts && test ! -e junk.txt'] }])).toEqual(OK);
-  expect(leftovers(dir)).toEqual({ trees: [], worktrees: 1 });
+  expect(leftovers(dir)).toEqual({ trees: [`gate-${next.slice(0, 12)}`], worktrees: 2 });
 });
 
 test('a symlink committed under body/ is rejected and named', async () => {
@@ -430,9 +430,9 @@ test('git run from a check\'s temp directory does not find the repository around
 // --- the smoke gate ---
 
 /** Runs only the smoke gate on a candidate whose body/main.ts is `main`. */
-async function smoke(main: string, opts: GateOptions = {}) {
+async function smoke(main: string | ((root: string) => string), opts: GateOptions = {}) {
   const { dir, seed } = makeRepo({ 'body/main.ts': MINI_BODY });
-  writeFiles(dir, { 'body/main.ts': main });
+  writeFiles(dir, { 'body/main.ts': typeof main === 'string' ? main : main(dir) });
   const next = commitAll(dir, 'candidate');
   const t = Date.now();
   const result = await runGates(dir, seed, next, [], { smoke: true, smokeTimeoutMs: 20_000, killGraceMs: 200, ...opts });
@@ -493,27 +493,32 @@ test('smoke: a healthy body that ignores SIGTERM still passes and is still kille
 }, SLOW);
 
 test('smoke: the body sees a throwaway install and a stub endpoint, not the real ones, and the stub is gone afterwards', async () => {
-  const r = await smoke("console.error('ENV=' + JSON.stringify(process.env));\nprocess.exit(1);\n");
-  const line = r.result.output.split('\n').find((l) => l.startsWith('ENV='));
-  expect(line).toBeDefined();
-  const env = JSON.parse(line!.slice(4)) as Record<string, string>;
   const passed = ['PATH', 'HOME', 'LANG', 'BUN_INSTALL', 'TMPDIR', 'TMP', 'TEMP', 'GIT_CEILING_DIRECTORIES'];
   const set = [
     'TENERAL_GEN', 'TENERAL_JOURNAL', 'TENERAL_WORKSPACE', 'TENERAL_ID', 'TENERAL_INBOX', 'TENERAL_PEERS', 'TENERAL_SOUL',
     'TENERAL_OWNER', 'TENERAL_BASE_URL', 'TENERAL_API_KEY', 'TENERAL_MODEL', 'TENERAL_HEARTBEAT_MINUTES', 'TENERAL_CONTEXT_CHARS',
   ];
-  expect(Object.keys(env).filter((name) => !passed.includes(name) && !set.includes(name))).toEqual([]);
-  expect(Object.keys(env)).toEqual(expect.arrayContaining(set));
-  expect(env.TENERAL_HEARTBEAT_MINUTES).toBe('0');
-  expect(env.TENERAL_CONTEXT_CHARS).toBe('100000');
-  expect(env.TENERAL_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/);
-  expect(env.TENERAL_API_KEY).toBe('smoke');
-  // Everything the body is pointed at lies inside the gate checkout, which no longer exists.
-  for (const name of ['TENERAL_JOURNAL', 'TENERAL_WORKSPACE', 'TENERAL_INBOX', 'TENERAL_PEERS', 'TENERAL_SOUL', 'TENERAL_OWNER']) {
-    expect(env[name]).toContain(join('.teneral', 'gate-'));
-    expect(existsSync(env[name]!)).toBe(false);
-  }
-  await expect(fetch(`${env.TENERAL_BASE_URL}/chat/completions`, { method: 'POST', body: '{}' })).rejects.toThrow();
+  // Check values in the disposable process. Report only predicates and validated local identifiers.
+  const r = await smoke(root => `const e = process.env, cwd = process.cwd();
+    const names = Object.keys(e);
+    const paths = { WORKSPACE: '', JOURNAL: '/.smoke/memory/journal.jsonl', INBOX: '/.smoke/inbox',
+      PEERS: '/.smoke/soul/peers.json', SOUL: '/.smoke/soul', OWNER: '/.smoke/owner' };
+    const tail = cwd.split('/').slice(-2).join('/');
+    console.error('CHECK=' + JSON.stringify({
+      keys: names.every(k => ${JSON.stringify([...passed, ...set])}.includes(k)) && ${JSON.stringify(set)}.every(k => k in e),
+      heartbeat: e.TENERAL_HEARTBEAT_MINUTES === '0', context: e.TENERAL_CONTEXT_CHARS === '100000',
+      dummy: e.TENERAL_API_KEY === 'smoke', paths: cwd === ${JSON.stringify(join(root, '.teneral'))}+'/'+tail && Object.entries(paths).every(([k,v]) => e['TENERAL_'+k] === cwd+v),
+      tree: /^gate-validation-[a-zA-Z0-9]+\\/check-[a-f0-9-]{36}$/.test(tail) ? tail : null,
+      port: /^http:\\/\\/127\\.0\\.0\\.1:(\\d+)\\/v1$/.exec(e.TENERAL_BASE_URL)?.[1] }));
+    process.exit(1);`);
+  const line = r.result.output.split('\n').find(l => l.startsWith('CHECK='));
+  expect(line).toBeDefined();
+  const { tree, port, ...checks } = JSON.parse(line!.slice(6));
+  expect(checks).toEqual({ keys: true, heartbeat: true, context: true, dummy: true, paths: true });
+  expect(typeof tree).toBe('string');
+  expect(existsSync(join(r.dir, '.teneral', tree))).toBe(false);
+  expect(port).toMatch(/^\d+$/);
+  await expect(fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', body: '{}' })).rejects.toThrow();
 }, SLOW);
 
 test('smoke: an interrupted smoke run stops the body and reports the interruption', async () => {
@@ -615,13 +620,12 @@ test('the stub endpoint answers a Responses request as an event stream that ends
 });
 
 test('smoke: run for a sign-in provider, the body is told the provider, handed a dummy token, and not told where sign-ins are kept', async () => {
-  const r = await smoke("console.error('ENV=' + JSON.stringify(process.env));\nprocess.exit(1);\n", { provider: 'chatgpt' });
-  const env = JSON.parse(r.result.output.split('\n').find((l) => l.startsWith('ENV='))!.slice(4)) as Record<string, string>;
-  expect(env.TENERAL_PROVIDER).toBe('chatgpt');
-  expect(env.TENERAL_API_KEY).toBe('smoke');
-  expect(env.TENERAL_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/);
-  expect('TENERAL_AUTH' in env).toBe(false);
-  expect(JSON.stringify(env)).not.toContain(join('.teneral', 'auth'));
+  const r = await smoke(`const e = process.env;
+    console.error('CHECK=' + JSON.stringify({ provider: e.TENERAL_PROVIDER === 'chatgpt', dummy: e.TENERAL_API_KEY === 'smoke',
+      local: /^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/v1$/.test(e.TENERAL_BASE_URL),
+      noAuth: !('TENERAL_AUTH' in e) && !JSON.stringify(e).includes('.teneral/auth') }));
+    process.exit(1);`, { provider: 'chatgpt' });
+  expect(r.result.output.split('\n')).toContain('CHECK={"provider":true,"dummy":true,"local":true,"noAuth":true}');
 }, SLOW);
 
 /** A repository holding this project's own stem and body, as a candidate's checkout would. */
@@ -817,26 +821,13 @@ test('a candidate that gives no answers fails its exam', async () => {
   expect(result.output).toContain('gave no answers');
 });
 
-test('what a gate run started does not outlive the run: killed outright in the middle of a check, it leaves nothing running', async () => {
-  const { dir, seed } = makeLineage({ 'body/a.ts': 'export const a = 1;\n' });
-  writeFiles(dir, { 'body/a.ts': 'export const a = 2;\n' });
-  const next = commitAll(dir, 'next');
-  const pidFile = join(dir, '..', `left-${randomUUID()}.pid`);
-  // A gate run in a process of its own, whose one check writes where it is and then stays.
-  const script = `import { runGates } from ${JSON.stringify(resolve(import.meta.dir, '../../immune/gates.ts'))};\n`
-    + `await runGates(${JSON.stringify(dir)}, ${JSON.stringify(seed)}, ${JSON.stringify(next)}, [{ gate: 'stays', cmd: ['bash', '-c', 'echo $$ > ${pidFile}; sleep 300'] }]);\n`;
-  const runner = Bun.spawn([process.execPath, '-e', script], { stdout: 'ignore', stderr: 'ignore' });
-  const until = async (what: () => boolean, ms: number) => { const end = Date.now() + ms; while (!what() && Date.now() < end) await new Promise((r) => setTimeout(r, 50)); return what(); };
-  expect(await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '', 30_000)).toBe(true);
-  const left = Number(readFileSync(pidFile, 'utf8').trim());
-  const alive = () => { try { process.kill(left, 0); return true; } catch { return false; } };
-  expect(alive()).toBe(true);
-  // As a time limit does it: no signal the run could act on.
-  runner.kill('SIGKILL');
-  await runner.exited;
-  expect(await until(() => !alive(), 10_000)).toBe(true);
-  rmSync(pidFile, { force: true });
-}, SLOW);
+async function cleanupFixture(mode: 'gate' | 'control') {
+  const helper = Bun.spawn(['perl', join(import.meta.dir, 'reap-fixture.pl'), process.execPath, join(import.meta.dir, 'gate-cleanup-fixture.ts'), mode], { stderr: 'inherit' });
+  expect(await helper.exited).toBe(0);
+}
+
+test('what a gate run started does not outlive the run: killed outright in the middle of a check, it leaves nothing running', () => cleanupFixture('gate'), SLOW);
+test('gate cleanup rejects a deliberately live same-identity child', () => cleanupFixture('control'), SLOW);
 
 // --- what a program is made of, read from a commit ---
 

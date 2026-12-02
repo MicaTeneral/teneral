@@ -1,29 +1,39 @@
 import { afterAll } from 'bun:test';
-import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { beginValidation, removeTree } from '../immune/validation';
 
-// Where a run of the tests keeps what it makes, and the end of it.
-//
-// The tests make a few thousand directories with `mkdtemp` under the temporary directory: a
-// repository here, an install there, some with the packages of a body in them, a gigabyte and more.
-// None of them removes its own, and nothing else did: three days of runs on one machine left 136 GB
-// in /tmp, the disk filled, and an agent living on it died in the middle of a line of its journal.
-//
-// So a run is given one directory of its own, which everything it makes lands in, also what the
-// programs it starts make, since they take the same variables; and the directory goes when the run
-// ends, however it ends. The stem's gates already give each run such a place (immune/gates.ts);
-// this is for a run by hand. A run that is killed outright leaves its one directory behind, by a
-// name that says what it is.
-const dir = mkdtempSync(join(tmpdir(), 'teneral-test-'));
-for (const name of ['TMPDIR', 'TMP', 'TEMP']) process.env[name] = dir;
-
-// Set down here, before any test, this runs once, after the last test of the last file. (Bun's test
-// runner does not raise `exit` on the process, so nothing can be hung on that.) The removing is
-// handed to a program of its own that outlives the run: a hook has five seconds, and gigabytes of
-// packages are not removed in five seconds on a slow disk. Some of what the tests make is made
-// unwritable on purpose, and is not removed until it is writable again.
-afterAll(() => {
-  spawn('sh', ['-c', 'chmod -R u+rwX "$1" 2>/dev/null; rm -rf "$1"', 'sh', dir], { detached: true, stdio: 'ignore' }).unref();
-});
+// Admission happens in preload, before test modules make any fixtures. Cleanup
+// is synchronous: neither the runner nor a later run can outrun #150's remover.
+// Bun rewrites process.argv to name the current test file even during discovery.
+// Admit as focused only an explicit file path, optionally with one name filter.
+function focused(): boolean {
+  try {
+    const [, command, file, ...rest] = readFileSync('/proc/self/cmdline', 'utf8').split('\0').slice(0, -1);
+    return command === 'test' && !!file && /^(?:\.\/|\/|test\/).+\.test\.[jt]sx?$/.test(file)
+      && lstatSync(file).isFile() && (!rest.length || (rest.length === 2 && ['-t', '--test-name-pattern'].includes(rest[0]!)));
+  } catch { return false; }
+}
+function smallRun() {
+  const dir = mkdtempSync(join(tmpdir(), 'focused-test-'));
+  const original = lstatSync(dir, { bigint: true });
+  return { dir, finish() {
+    const now = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (!now) return;
+    if (now.dev !== original.dev || now.ino !== original.ino) throw new Error('focused scratch replaced');
+    removeTree(dir);
+    if (lstatSync(dir, { throwIfNoEntry: false })) throw new Error('focused scratch survived');
+  } };
+}
+const run = focused() ? smallRun() : beginValidation();
+for (const name of ['TMPDIR', 'TMP', 'TEMP']) process.env[name] = run.dir;
+const signals = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
+for (const [signal, status] of Object.entries(signals)) {
+  process.on(signal, () => {
+    // A supervisor under test owns this signal while it is running.
+    if (process.listenerCount(signal) > 1) return;
+    run.finish(); process.exit(status);
+  });
+}
+afterAll(run.finish);

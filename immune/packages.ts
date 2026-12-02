@@ -1,5 +1,6 @@
+import { removeTree } from './validation';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
 // Packages are what the body takes from the npm registry: tools it runs and modules it imports.
@@ -109,6 +110,22 @@ export const install: Installer = async (dir, o) => {
   }
 };
 
+/** Seal the private staging tree before publishing it. Never follow a symlink or
+ * change permissions through a hardlink to another package file. */
+function seal(path: string): void {
+  const st = lstatSync(path);
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    for (const name of readdirSync(path)) seal(join(path, name));
+  } else if (!st.isFile()) throw new Error('unexpected package entry: ' + path);
+  else if (st.nlink > 1 && (st.mode & 0o222)) {
+    const copy = join(dirname(path), '.' + randomUUID());
+    copyFileSync(path, copy);
+    renameSync(copy, path);
+  }
+  if (st.mode & 0o222) chmodSync(path, st.mode & ~0o222);
+}
+
 /** `unreachable`: the install failed for want of the registry, which says nothing of the two files. */
 export type ProvidedPackages = { dir: string | null; problem?: undefined } | { problem: string; interrupted?: boolean; unreachable?: boolean };
 
@@ -149,23 +166,18 @@ export async function providePackages(
     }
     if (!existsSync(join(tmp, 'node_modules'))) mkdirSync(join(tmp, 'node_modules'));
     rmSync(join(tmp, '.cache'), { recursive: true, force: true });
+    seal(join(tmp, 'node_modules'));
     try {
       renameSync(tmp, dir);
     } catch (err) {
       // Another run installed the same pair meanwhile; its tree is as good.
       if (!existsSync(join(dir, 'node_modules'))) throw err;
     }
-    // Every generation that pins this pair shares the tree, so it is closed to writing: an install
-    // run through the link in a worktree fails instead of changing what an older generation was gated with.
-    Bun.spawnSync(['chmod', '-R', 'a-w', join(dir, 'node_modules')]);
     return { dir };
   } catch (err) {
     return { problem: `the packages could not be prepared: ${reasonOf(err)}` };
   } finally {
-    if (existsSync(tmp)) {
-      Bun.spawnSync(['chmod', '-R', 'u+w', tmp]);
-      rmSync(tmp, { recursive: true, force: true });
-    }
+    removeTree(tmp);
   }
 }
 
