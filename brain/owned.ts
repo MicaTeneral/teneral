@@ -131,7 +131,7 @@ export const wasSaid = (e: JournalEvent): boolean => SAID.has(e.type);
  * the conversation from the message it names up to the note itself are left out. The note stays,
  * and is shown to the agent in their place (`backNote`).
  */
-export function standing(events: JournalEvent[]): JournalEvent[] {
+export function standing(events: JournalEvent[], hide = wasSaid): JournalEvent[] {
   let aside: Set<number> | null = null;
   const at = new Map<string, number>();
   events.forEach((e, i) => {
@@ -140,7 +140,7 @@ export function standing(events: JournalEvent[]): JournalEvent[] {
     const from = at.get((e.data as { to?: unknown } | null)?.to as string);
     if (from === undefined) return;
     aside ??= new Set();
-    for (let j = from; j < i; j++) if (SAID.has(events[j]!.type)) aside.add(j);
+    for (let j = from; j < i; j++) if (hide(events[j]!)) aside.add(j);
   });
   return aside === null ? events : events.filter((_, i) => !aside!.has(i));
 }

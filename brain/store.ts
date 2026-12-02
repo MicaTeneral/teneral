@@ -211,7 +211,7 @@ export interface Store {
   /** What was said from these sources and the notes of these kinds, together, in the journal's order. */
   picked(sources: readonly string[], kinds: readonly string[]): JournalEvent[];
   /** The same, each with its number. */
-  notedAt(kinds: readonly string[]): { event: JournalEvent; seq: number }[];
+  notedAt(kinds: readonly string[], excludeTakenBack?: boolean): { event: JournalEvent; seq: number }[];
   /** How many notes of these kinds there are: what changes when there is something new to read of them. */
   notedCount(kinds: readonly string[]): number;
   /** The conversation as it stands from the event numbered `seq` on and before the one numbered `end` (to the last, without it), in order: without what was said in a stretch the owner took back. */
@@ -257,13 +257,15 @@ export function openStore(ray: Ray, journal: string, dir = storeDir(journal), pr
     if (!mounted || kinds.length === 0) return [];
     return eventsOf(ray.table(`(select {from: ${BOUND} where: ${ofKinds(ray, kinds)} asc: off line: line})`));
   };
-  const notedAt = (kinds: readonly string[]): { event: JournalEvent; seq: number }[] => {
+  const notedAt = (kinds: readonly string[], excludeTakenBack = false): { event: JournalEvent; seq: number }[] => {
     if (!mounted || kinds.length === 0) return [];
     const t = ray.table(`(select {from: ${BOUND} where: ${ofKinds(ray, kinds)} asc: seq seq: seq line: line})`);
     const seqs = t.columns.seq as BigInt64Array | undefined ?? new BigInt64Array(0);
     const out: { event: JournalEvent; seq: number }[] = [];
     (t.columns.line as string[] | undefined ?? []).forEach((cell, i) => {
-      try { out.push({ event: JSON.parse(cell) as JournalEvent, seq: Number(seqs[i]) }); } catch { /* a cell that is no event: as a line that is none */ }
+      const seq = Number(seqs[i]);
+      if (excludeTakenBack && aside.some(([a,b]) => a <= seq && seq < b)) return;
+      try { out.push({ event: JSON.parse(cell) as JournalEvent, seq }); } catch { /* a cell that is no event: as a line that is none */ }
     });
     return out;
   };
