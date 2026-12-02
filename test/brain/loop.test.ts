@@ -966,3 +966,22 @@ test('a refusal for length is a measurement only once the half was taken', async
     expect(refusals(other.journal)).toHaveLength(0);
   }
 });
+
+test('only consecutive matching typed refusals stop dispatch, including within a batch', async () => {
+  const { ToolRefusal } = await import('../../brain/tool-refusal');
+  for (const [seq, expected] of [['aab', 2], ['aba', 3], ['asa', 3], ['tta', 3]] as const) {
+    let ran = 0;
+    const tool: Tool = { ...echo, async run() {
+      const op = seq[ran++];
+      if (op === 's') return 'success';
+      if (op === 't') throw new Error('a');
+      throw new ToolRefusal(op);
+    } };
+    const call = (i: number) => ({ id: String(i), name: 'echo', args: { task: String(i) } });
+    const s = setup([{ text: '', toolCalls: [call(0)] }, { text: '', toolCalls: [call(1), call(2)] }, { text: 'finished', toolCalls: [] }], [tool]);
+    await runTurn(s.deps);
+    expect(ran).toBe(expected);
+    expect(s.seen.length).toBe(expected === 2 ? 2 : 3);
+    expect(readEvents(s.journal).filter(e => e.type === 'tool.result')).toHaveLength(3);
+  }
+});

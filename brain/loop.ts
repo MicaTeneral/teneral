@@ -1,3 +1,4 @@
+import { ToolRefusal } from './tool-refusal';
 import { QUESTION_MAX, QUESTION_MIN, REMINDED_KIND, saidIn, type Reminder, OFFERED_KIND, type Offer } from './reminded';
 import { acceptanceNotes } from "../body/acceptance";
 import { REFUSED_KIND, SENT_KIND, type BudgetDecision } from '../body/adaptive-budget';
@@ -247,6 +248,7 @@ async function runTurnInner(d: TurnDeps): Promise<'done' | 'mutation' | 'interru
   // (body/main.ts). No tool runs in it, and it is told so; the second round of calls all the same ends it.
   const handed = d.ctx.mutationCommit !== null;
   let refusedRounds = 0;
+  let previousRefusal: string | undefined;
   for (let round = 0; round < (d.maxRounds ?? 50); round++) {
     if (d.signal?.aborted) return interrupted();
     // A sensor may have journaled a stimulus while a tool ran; read only that new suffix.
@@ -410,8 +412,14 @@ async function runTurnInner(d: TurnDeps): Promise<'done' | 'mutation' | 'interru
       return 'done';
     }
 
+    let stopped: string | undefined;
     for (const call of reply.toolCalls) {
+      if (stopped) {
+        appendEvent(d.journal, d.gen, { type: 'tool.result', callId: call.id, ok: false, output: 'Not started after a repeated refusal.' });
+        continue;
+      }
       if (noOpCall(call)) {
+        previousRefusal = undefined;
         // No intent: nothing starts. It still gets a result, so every call has an answer.
         appendEvent(d.journal, d.gen, { type: 'tool.result', callId: call.id, ok: false, output: NO_OP_RESULT });
         continue;
@@ -432,6 +440,7 @@ async function runTurnInner(d: TurnDeps): Promise<'done' | 'mutation' | 'interru
       // The intent goes to disk first, so a crash mid-tool is told apart from one before it.
       appendEvent(d.journal, d.gen, { type: 'tool.intent', callId: call.id, name: call.name, args: call.args });
       d.onTool?.(call.name);
+      let refusal: string | undefined;
       let ok = true;
       let output: string;
       const wait = d.signal && leftBehind(d.signal, d.abandonMs ?? ABANDON_MS);
@@ -452,11 +461,16 @@ async function runTurnInner(d: TurnDeps): Promise<'done' | 'mutation' | 'interru
           output = String(await tool.run(mended(tool.spec.parameters, call.args), d.ctx, undefined, { id: call.id }));
         }
       } catch (err) {
+        if (err instanceof ToolRefusal) {
+          refusal = JSON.stringify([call.name, err.message]);
+          if (previousRefusal === refusal) stopped = 'Stopped after two consecutive refusals from ' + call.name + ': ' + err.message;
+        }
         ok = false;
         output = `error: ${err instanceof Error ? err.message : String(err)}`;
       } finally {
         wait?.stop();
       }
+      previousRefusal = refusal;
       // Interrupted while it ran: the result says so first, whatever the tool made of being stopped.
       if (d.signal?.aborted) {
         ok = false;
@@ -469,6 +483,13 @@ async function runTurnInner(d: TurnDeps): Promise<'done' | 'mutation' | 'interru
     // Requested in this turn, it ends here. In the turn after, the model is first let say its words, having been told why nothing ran.
     if (d.ctx.mutationCommit !== null && (!handed || ++refusedRounds >= 2)) return 'mutation';
     if (d.signal?.aborted) return interrupted();
+    if (stopped) {
+      journal.refresh();
+      if (arrivedSince(journal.read(), shown, asked)) return 'done';
+      appendEvent(d.journal, d.gen, { type: 'assistant', text: quietTick ? QUIET_REPLY : stopped, toolCalls: [] });
+      if (!quietTick) d.onText?.(stopped);
+      return 'done';
+    }
   }
   // The note below reads as a finished reply. Written over something the model never saw, it would
   // mark that as answered; without it the turn stays owed and the caller starts another.
