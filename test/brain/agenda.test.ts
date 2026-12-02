@@ -140,7 +140,7 @@ test('an idea the agent is not sure it may do waits for its owner: it is put to 
   expect(knownText(held, '2026-11-10', '[memory]')).toContain(`[asked ${asked.ts.slice(0, 10)}, no answer yet] Write to the hosting company`);
   // With no answer for a day it is put again; then after three more, then seven; after that it is asked no more and stays where the owner sees it.
   expect(offered(held, at + REMIND_DAYS[0]! * DAY)).toContain('no answer yet: remind them] Write to the hosting company');
-  const mention = (after: number) => ev({ type: 'assistant', text: '', toolCalls: [{ id: 'c1', name: 'zulip_reply', args: { text: `Reminder: ${idea.mark} is still waiting for your word.` } }] }, after);
+  const mention = (after: number) => ev({ type: 'note', kind: 'memory.question.sent.v1', data: { intention: idea.id, receipt: 'fixture-confirmed' } }, after);
   const second = mention(DAY);
   const twice = known([...events, second]);
   expect(offered(twice, Date.parse(second.ts) + 2 * DAY)).not.toContain('Write to the hosting company');
@@ -232,7 +232,7 @@ test('ticks that end with nothing done are counted, and after a few a tick offer
   const ready = intention('Ready work behind the waits', {
     work: { status: 'queued', next: 'Do the concrete next step.', attempts: 0, resumeAt: 0 },
   });
-  const text = offered(known([...waiting, ready]), NOW);
+  const text = offered(known([...waiting, ready]), Date.parse(ready.ts));
   expect(text).toContain('I');
   expect(text).toContain('Ready work behind the waits');
   expect(text).not.toContain('Waiting for dependency 0');
@@ -377,7 +377,7 @@ test('what a turn leaves is read from a strict form: steps to take now, what wai
   expect(left).toEqual({
     next: [{ text: 'Publish the weekly report to the team', step: 'Render the draft and read it through' }, { mark: 'I1a2b3c4d', text: '', step: 'Run the second half of the migration' }],
     waiting: [
-      { text: 'Rotate the deploy key', step: 'Their word on which key to keep' },
+      { owner: true, text: 'Rotate the deploy key', step: 'Their word on which key to keep' },
       { text: 'Merge the fix', step: 'The review of pull request 12' },
       { text: 'Check the nightly build', step: 'Look at the build page', minutes: 45 },
     ],
@@ -418,6 +418,8 @@ test('settling queues the step that can be taken now, records what waits with wh
   expect(by('Tell the team the migration is done').work).toMatchObject({ status: 'waiting', checkAt: now + 30 * 60_000 });
   // What will be announced is not looked at on a schedule.
   expect(by('Drop the old tables').work).toMatchObject({ status: 'waiting', next: 'Their word that the old tables may go' });
+  expect(after.intentions.filter(i => i.origin === 'ask')).toHaveLength(1);
+  expect(by('Their word that the old tables may go').decision).toBe(by('Drop the old tables').work!.ownerDecision!);
   expect(by('Drop the old tables').work!.checkAt).toBeUndefined();
   expect(after.closed.map((i) => [i.text, i.ended])).toEqual([['Tidy the scratch directory', 'dropped']]);
   expect(readEvents(s.journal).at(-1)).toMatchObject({ kind: SETTLE_KIND, data: { next: 1, waiting: 2, closed: 1 } });

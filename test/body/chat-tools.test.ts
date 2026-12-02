@@ -1,3 +1,5 @@
+import { toAsk } from '../../brain/agenda';
+import { known, INTENTION_KIND, QUESTION_SENT_KIND } from '../../brain/known';
 import { expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -164,3 +166,42 @@ test('chat_fetch saves what someone attached and shows the beginning of a text f
   const bare = parley({ fetch: undefined });
   await expect(chatFetch.run({ service: 'parley', file: 'x' }, bare.ctx)).rejects.toThrow('parley has no way to fetch a file');
 });
+
+function waiting(ctx: ToolContext) {
+  ctx.isOwner = (service, user) => service === 'parley' && user === 'u7';
+  appendEvent(ctx.journal, ctx.gen, { type: 'note', kind: INTENTION_KIND, data: { origin: 'ask', text: 'Which address?' } });
+  const mark = known(readEvents(ctx.journal)).intentions[0]!.mark;
+  return { service: 'parley', user: 'u7', content: 'Which address?', question_mark: mark };
+}
+
+test('only a complete owner DM records the private question, once on replay', async () => {
+  const { ctx, sent } = parley({ limit: 8 });
+  const args = waiting(ctx);
+  await expect(chatSend.run({ ...args, user: 'other' }, ctx)).rejects.toThrow('verified owner');
+  await expect(chatSend.run({ ...args, content: args.question_mark }, ctx)).rejects.toThrow('privately');
+  expect(sent).toEqual([]);
+  await chatSend.run(args, ctx);
+  expect(sent).toEqual(parts(args.content, 8).map(content => ({ to: { user: 'u7' }, content })));
+  const events = readEvents(ctx.journal);
+  const receipts = events.filter(e => e.type === 'note' && e.kind === QUESTION_SENT_KIND);
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatchObject({ data: { receipt: `sent as ${sent.map((_, n) => `parley:${101 + n}`).join(", ")} (${sent.length} parts)` } });
+  expect(toAsk(known(events), Date.parse(receipts[0]!.ts))).toEqual([]);
+  expect(known([...events, ...receipts]).intentions[0]).toMatchObject({ put: true, puts: 1, putAt: receipts[0]!.ts });
+});
+
+for (const outcome of ['error', 'partial', 'unknown', 'empty receipt']) {
+  test(`linked send: ${outcome} neither marks nor resends`, async () => {
+    let calls = 0;
+    const { ctx } = parley({ limit: 8, send: async () => {
+      calls++;
+      if (outcome === 'partial' && calls === 1) return '1';
+      if (outcome === 'unknown') throw new MaybeSent('timeout');
+      if (outcome === 'empty receipt') return '';
+      throw new Error('refused');
+    } });
+    await expect(chatSend.run(waiting(ctx), ctx)).rejects.toThrow(outcome === 'partial' ? 'do not send those again' : outcome === 'error' ? 'not sent' : 'Read the conversation');
+    expect(calls).toBe(outcome === 'partial' ? 2 : 1);
+    expect(known(readEvents(ctx.journal)).intentions[0]).toMatchObject({ put: false, puts: 0 });
+  });
+}

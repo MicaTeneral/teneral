@@ -1,3 +1,4 @@
+import { QUESTION_SENT_KIND } from '../brain/known';
 import { pastOf } from './asked';
 import { readsState } from '../brain/states-table';
 import type { Past } from '../brain/past';
@@ -157,7 +158,9 @@ async function deliver(service: ChatService, content: string, one: (part: string
   const sent: string[] = [];
   for (const [n, part] of cut.entries()) {
     try {
-      sent.push(await one(part));
+      const id = await one(part);
+      if (typeof id !== 'string' || !id.trim()) throw new MaybeSent('no message id in the receipt');
+      sent.push(id);
     } catch (err) {
       const said = err instanceof Error ? err.message : String(err);
       const so = sent.length === 0 ? '' : ` Already sent: ${sent.map((id) => `${service.name}:${id}`).join(', ')} (part${sent.length === 1 ? '' : 's'} 1${sent.length === 1 ? '' : `-${sent.length}`} of ${cut.length}); do not send those again.`;
@@ -238,6 +241,7 @@ export const chatSend: Tool = {
         channel: { type: 'string', description: 'The channel, by its name or id' },
         thread: { type: 'string', description: 'With channel: the topic or thread' },
         user: { type: 'string', description: 'Instead of channel: the id of the person to write to' },
+        question_mark: { type: 'string', description: 'Private waiting question mark for a verified owner DM.' },
         content: { type: 'string' },
       },
       required: ['service', 'content'],
@@ -248,6 +252,23 @@ export const chatSend: Tool = {
     if (service.send === undefined) throw new Error(`${service.name} can only be answered: use chat_reply`);
     const [channel, thread, user] = [text(args, 'channel'), text(args, 'thread'), text(args, 'user')];
     if ((channel === undefined) === (user === undefined)) throw new Error('give either channel with thread, or user');
+    const past = pastOf(ctx);
+    const mark = text(args, 'question_mark');
+    const draft = (args as Record<string, unknown>).content as string;
+    let outgoing = draft;
+    let intention: string | undefined;
+    if (mark !== undefined) {
+      if (!user || !ctx.isOwner?.(service.name, user)) throw new Error('question_mark requires a verified owner DM');
+      const held = past.known();
+      const matches = held.intentions.filter(i => i.mark === mark && i.waits && !i.ended);
+      if (matches.length !== 1 || typeof draft !== 'string' || draft.includes(mark)) throw new Error('give one waiting question_mark privately, not in content');
+      const ask = matches[0]!;
+      if (ask.decision) {
+        const tasks = held.intentions.filter(t => t.work?.ownerDecision === ask.decision);
+        outgoing = [ask.text, ...tasks.map(t => '- ' + t.text)].join('\n');
+      }
+      intention = ask.id;
+    }
     // Whom it has met, the contacts and what was heard are notes, asked of the past.
     const events = pastOf(ctx).notes([PARTICIPANT_KIND, CONTACT_KIND, HEARD_KIND]);
     let to: Destination;
@@ -273,8 +294,15 @@ export const chatSend: Tool = {
       if (opened > OPENED_MAX) throw new Error(`you have opened ${OPENED_MAX} messages nobody asked for in ${channel} within the hour. Wait, or answer what people say there with chat_reply`);
       to = { channel: channel!, thread };
     }
-    const { content, hushed } = meant(service, ctx, (args as Record<string, unknown>).content);
+    const { content, hushed } = meant(service, ctx, outgoing);
     const sent = await deliver(service, content, (part) => service.send!(ctx, to, part, signal));
+    if (intention) {
+      try {
+        appendEvent(ctx.journal, ctx.gen, { type: 'note', kind: QUESTION_SENT_KIND, data: { intention, receipt: sent } });
+      } catch {
+        return `Message ${sent}. Agenda receipt not recorded; do not resend.`;
+      }
+    }
     if (channel !== undefined) spokeIn(service.name, channel, content);
     return `Message ${sent}.${hushed}`;
   },
