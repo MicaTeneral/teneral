@@ -9,6 +9,8 @@
 // Every input is a journal note this body wrote itself (budget.sent.v1 / budget.refused.v1), so
 // the chooser is rebuildable from the journal and a rollback finds data an older body understands.
 
+import { requestBudget } from '../brain/budget';
+import { contextWindow } from '../brain/providers';
 import type { JournalEvent } from '../brain/journal';
 
 export const SENT_KIND = 'budget.sent.v1';
@@ -109,10 +111,13 @@ function round(n: number): number {
  * The total request budget for the next request, from the journal's own measurements.
  *
  * `windowTokens` is what brain/providers.ts `contextWindow` says for this provider and model;
- * null when nothing is known, where the historical default stands. `ceilingChars` is the owner's
+ * null when nothing is known, where an explicit ceiling is required. `ceilingChars` is the owner's
  * TENERAL_CONTEXT_CHARS when set: it caps whatever the measurements ask for, never raises it.
  */
-export function decideBudget(events: JournalEvent[], windowTokens: number | null, ceilingChars: number | undefined, fallbackChars: number): BudgetDecision {
+export function decideBudget(events: JournalEvent[], windowTokens: number | null, ceilingChars?: number): BudgetDecision {
+  if (ceilingChars !== undefined) requestBudget(ceilingChars, 'TENERAL_CONTEXT_CHARS');
+  if (windowTokens !== null) requestBudget(windowTokens, 'model token window');
+  if (windowTokens === null && ceilingChars === undefined) throw new Error('Unknown model window: set TENERAL_CONTEXT_CHARS to a positive character budget');
   const sent: Sent[] = [];
   // Where each refusal sits among the sent requests that follow it: a refusal only caps the budget
   // while what it refused is still recent; one request under a new budget supersedes it.
@@ -142,13 +147,19 @@ export function decideBudget(events: JournalEvent[], windowTokens: number | null
   const firstByteMs = firstBytes.length > 0 ? round(firstBytes.reduce((sum, s) => sum + s.firstByteMs, 0) / firstBytes.length) : null;
 
   // What the measured traffic says the window is worth in characters. With no measurements the
-  // fallback ratio carries it; with no known window the historical default stands.
-  let budgetChars = windowTokens !== null ? round(windowTokens * (charsPerToken ?? FALLBACK_CHARS_PER_TOKEN) * SAFETY) : fallbackChars;
+  // fallback ratio carries it; with no known window the explicit ceiling supplies the budget.
+  let budgetChars = windowTokens !== null ? round(windowTokens * (charsPerToken ?? FALLBACK_CHARS_PER_TOKEN) * SAFETY) : ceilingChars!;
   budgetChars = Math.max(MIN_BUDGET_CHARS, budgetChars);
   // A refusal is the provider itself saying the request was too long: the next budget stays
   // clearly below what just failed, whatever the window or the cache suggested.
   if (refusedChars !== null) budgetChars = Math.max(MIN_BUDGET_CHARS, Math.min(budgetChars, round(refusedChars * 0.8)));
-  if (ceilingChars !== undefined && ceilingChars > 0) budgetChars = Math.min(budgetChars, Math.floor(ceilingChars));
+  if (ceilingChars !== undefined) budgetChars = Math.min(budgetChars, ceilingChars);
 
-  return { budgetChars, windowTokens, report: { samples: recent.length, cachedRatio, peakTokens, charsPerToken, durationMs, firstByteMs, timedSamples: timed.length, refused } };
+  return { budgetChars: requestBudget(budgetChars), windowTokens, report: { samples: recent.length, cachedRatio, peakTokens, charsPerToken, durationMs, firstByteMs, timedSamples: timed.length, refused } };
+}
+
+/** The configured ceiling, when given, is binding even before there are usage samples. */
+export function configuredBudget(events: JournalEvent[], env: Record<string, string | undefined>): BudgetDecision {
+  const ceiling = env.TENERAL_CONTEXT_CHARS;
+  return decideBudget(events, contextWindow(env.TENERAL_PROVIDER ?? '', env.TENERAL_MODEL ?? ''), ceiling === undefined ? undefined : Number(ceiling));
 }

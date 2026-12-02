@@ -9,6 +9,7 @@ import { buildMessages } from '../../brain/memory';
 import { journalPast, when } from '../../brain/past';
 import type { ChatMessage, Provider, Reply } from '../../brain/provider';
 import { EPISODE_KIND, MERGE_KIND, remembered } from '../../brain/remembered';
+import { configuredBudget } from '../../body/adaptive-budget';
 import { MERGE_COUNT, sleep } from '../../brain/sleep';
 
 let n = 0;
@@ -38,7 +39,7 @@ function life(count: number, chars = 300, asked = '') {
 function asleep(journal: string, replies: Reply[], logbookChars: number) {
   const seen: ChatMessage[][] = [];
   const provider: Provider = async (messages) => { seen.push(messages); return replies.shift() ?? { text: 'no', toolCalls: [] }; };
-  return { seen, deps: { journal, gen: 'g2', provider, specs: [], system: () => 'SYS', logbookChars } };
+  return { seen, deps: { budgetChars: 200_000, journal, gen: 'g2', provider, specs: [], system: () => 'SYS', logbookChars } };
 }
 const WIDE = 'Title: The first six things\nOutcome: done\n\nOver these days my owner asked for six things in a row and I did each of them as asked.';
 const said = (text: string): Reply => ({ text, toolCalls: [] });
@@ -186,7 +187,7 @@ test('something that arrives while the model is asked wakes the agent, and nothi
   const stop = new AbortController();
   const before = readEvents(journal).length;
   const provider: Provider = async () => { stop.abort(); return said(WIDE); };
-  expect(await sleep({ journal, gen: 'g2', provider, specs: [], system: () => 'SYS', logbookChars: 1500, signal: stop.signal })).toBe('woken');
+  expect(await sleep({ budgetChars: 200_000, journal, gen: 'g2', provider, specs: [], system: () => 'SYS', logbookChars: 1500, signal: stop.signal })).toBe('woken');
   expect(readEvents(journal)).toHaveLength(before);
 });
 
@@ -196,4 +197,22 @@ test('a note that is not a whole wider memory is not one', () => {
     ev({ type: 'note', kind: MERGE_KIND, data: { from: 'a', to: 'b', start: 's', end: 'e', title: 'T', text: 'x', outcome: 'done', level: 1 } }),
   ];
   expect(remembered(bad).merges).toEqual([]);
+});
+
+test('a level-two merge uses the lived source when the model budget admits it', async () => {
+  const material = 'x'.repeat(48_000);
+  expect(material.length * MERGE_COUNT).toBeGreaterThan(250_000);
+  const large = configuredBudget([], { TENERAL_PROVIDER: 'openai', TENERAL_MODEL: 'gpt-5.2' });
+  for (const budgetChars of [large.budgetChars, 6000]) {
+    const { journal } = life(8, 300, material);
+    const s = asleep(journal, [said(WIDE)], 1500);
+    const { budgetChars: _fixtureBudget, ...missing } = s.deps;
+    // @ts-expect-error A JavaScript caller can still omit the required budget.
+    await expect(sleep(missing)).rejects.toThrow('request budget');
+    expect(s.seen).toHaveLength(0);
+    expect(await sleep({ ...s.deps, budgetChars })).toBe('merged');
+    const request = s.seen[0]!;
+    expect(request.filter(m => m.content?.includes(material))).toHaveLength(budgetChars === large.budgetChars ? MERGE_COUNT : 0);
+    expect(request.some(m => m.content?.includes('I did thing'))).toBe(budgetChars !== large.budgetChars);
+  }
 });

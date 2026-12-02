@@ -121,11 +121,11 @@ test('when the facts outgrow their room, the newest are shown and a line says ho
 
 test('every request shows what is known, also while nothing has been swapped for a memory', () => {
   const events = [said('hello'), fact('The owner is in Lisbon'), replied('hi'), said('where am I?')];
-  const shown = buildMessages(events, 'S').map((m) => m.content);
+  const shown = buildMessages(events, 'S', 200_000).map((m) => m.content);
   expect(shown[1]).toStartWith('[memory] What you know');
   expect(shown.slice(2)).toEqual(['hello', 'hi', 'where am I?']);
   // With nothing known, a request is as it always was.
-  expect(buildMessages([events[0]!, events[2]!, events[3]!], 'S').map((m) => m.content)).toEqual(['S', 'hello', 'hi', 'where am I?']);
+  expect(buildMessages([events[0]!, events[2]!, events[3]!], 'S', 200_000).map((m) => m.content)).toEqual(['S', 'hello', 'hi', 'where am I?']);
 });
 
 test('a fact is found by recall like a memory', () => {
@@ -161,7 +161,7 @@ function asleep(before: JournalEvent[], replies: Reply[]) {
   const journal = journalOf([...before, ...first, said('thanks', LONG)]);
   const seen: ChatMessage[][] = [];
   const provider: Provider = async (messages) => { seen.push(messages); return replies.shift()!; };
-  return { journal, first, seen, deps: { journal, gen: 'g2', provider, specs: [], system: () => 'SYS' } };
+  return { journal, first, seen, deps: { budgetChars: 200_000, journal, gen: 'g2', provider, specs: [], system: () => 'SYS' } };
 }
 
 test('a memory sets down its facts as notes of their own, each naming its episode, and takes on nothing', async () => {
@@ -207,7 +207,7 @@ test('intend takes something on, done closes it by its mark', async () => {
   const out = await tool('intend').run({ text: 'Send the weekly report to the owner', due }, ctx);
   const [open] = known(readEvents(ctx.journal)).intentions;
   expect(out).toBe(`Taken on as ${open!.mark}, due ${due}. It stays in front of you until you call done for it.`);
-  expect(buildMessages(readEvents(ctx.journal), 'S')[1]!.content).toContain(`${open!.mark} [due ${due}] Send the weekly report to the owner`);
+  expect(buildMessages(readEvents(ctx.journal), 'S', 200_000)[1]!.content).toContain(`${open!.mark} [due ${due}] Send the weekly report to the owner`);
 
   await expect(tool('done').run({ intention: 'I00000000', how: 'x' }, ctx)).rejects.toThrow(`Open: ${open!.mark}`);
   // Closing a step is where what it belonged to is most easily lost: the reply asks for what follows.

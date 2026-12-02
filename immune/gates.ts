@@ -587,7 +587,7 @@ async function smokeRun(
   try {
     const running = start(BODY_CMD, tree, {
       ...env, ...bodyEnv(at),
-      TENERAL_BASE_URL: stub.url, TENERAL_API_KEY: 'smoke', TENERAL_MODEL: 'smoke', TENERAL_HEARTBEAT_MINUTES: '0',
+      TENERAL_CONTEXT_CHARS: '100000', TENERAL_BASE_URL: stub.url, TENERAL_API_KEY: 'smoke', TENERAL_MODEL: 'smoke', TENERAL_HEARTBEAT_MINUTES: '0',
     }, 4096);
     let deadline = Date.now() + o.timeoutMs;
     let ready = false;

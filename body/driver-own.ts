@@ -60,7 +60,7 @@ export interface OwnOptions {
   /** Steps of one, and the tokens it may be charged, in and out together. */
   steps: number;
   tokens: number;
-  budgetChars?: number;
+  budgetChars: number;
   /** The first wait after the provider refused a request for its rate, when it named none. Default: fifteen seconds. */
   rateWaitMs?: number;
   rate: Rate;

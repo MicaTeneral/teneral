@@ -1,3 +1,4 @@
+import { requestBudget } from './budget';
 import { ToolRefusal } from './tool-refusal';
 import { QUESTION_MAX, QUESTION_MIN, REMINDED_KIND, saidIn, type Reminder, OFFERED_KIND, type Offer } from './reminded';
 import { acceptanceNotes } from "../body/acceptance";
@@ -6,7 +7,7 @@ import { appendEvent, journalSize, readEvents, readEventsFrom, type JournalEvent
 import { requestFrom } from './frame';
 import type { ChatMessage } from './provider';
 import type { Past } from './past';
-import { DEFAULT_BUDGET, stemNote, type Sight, type View } from './memory';
+import { stemNote, type Sight, type View } from './memory';
 import { IMAGE_REFUSAL_KIND, imageChars, imageRoute, refusedImages, type ImageRoute } from '../body/images';
 import type { Provider, Reply } from './provider';
 import type { Usage } from './journal';
@@ -15,7 +16,7 @@ import { saysNoImages, saysTooLong } from './retry';
 import { SHOWN_KIND } from './shown';
 import type { Tool, ToolContext } from '../body/tools';
 
-export interface TurnDeps {
+interface TurnInputs {
   journal: string;
   gen: string;
   provider: Provider;
@@ -31,8 +32,6 @@ export interface TurnDeps {
   maxRounds?: number;
   /** Who stopped the turn when `signal` aborts, as the results of the calls it cut read. Without it, the owner: only they interrupt the agent's own turns. */
   stoppedBy?: { cut: string; notRun: string };
-  /** Characters for one request: system prompt, tool specs and messages together. */
-  budgetChars?: number;
   /** Characters of the conversation shown as it happened; what is older is shown as memories. Default: brain/logbook.ts. */
   tailChars?: number;
   /**
@@ -48,8 +47,6 @@ export interface TurnDeps {
   offer?: (question: string) => Offer | null;
   /** Characters the memories of older episodes may take. Default: the one in brain/logbook.ts. */
   logbookChars?: number;
-  /** The budget chooser's state: set at turn start from the journal's measurements, journaled when it changes. */
-  budget?: BudgetDecision;
   /** How images are loaded and how many go in a request. Without it, no image is ever sent. */
   sight?: Sight;
   /** Provider identity for persistent image refusals. Omit only in isolated tests. */
@@ -61,6 +58,10 @@ export interface TurnDeps {
   /** Begin/end external composition for this turn's exact stimulus; absent or undefined means no indicator. */
   onTyping?: (stimulus?: Extract<JournalEvent, { type: 'stimulus' }>) => (active: boolean) => void;
 }
+
+export type TurnDeps = TurnInputs & (
+  { budget: BudgetDecision; budgetChars?: number } | { budget?: undefined; budgetChars: number }
+);
 
 const ABANDON_MS = 2000;
 /** The two marks brain/memory.ts gives a call that a stopped process left unanswered, as journaled here when it was the owner who stopped the turn. */
@@ -219,7 +220,7 @@ async function runTurnInner(d: TurnDeps): Promise<'done' | 'mutation' | 'interru
   };
   const specs = d.tools.map((t) => t.spec);
   const specsSize = JSON.stringify(specs).length;
-  let budget = d.budget?.budgetChars ?? d.budgetChars ?? DEFAULT_BUDGET;
+  let budget = requestBudget(d.budget === undefined ? d.budgetChars : d.budget.budgetChars);
   // How much of the journal the model has been shown. The journal only grows, so everything past this is new to it.
   let shown = 0;
   // Set when the provider refused a request because of its images; holds for the rest of the turn.

@@ -42,7 +42,7 @@ test('a memory that keeps up is well, and says nothing of itself in a request', 
   expect(h).toMatchObject({ state: 'well', reasons: [], remembered: 4, waiting: 0, oldest: null, quarantined: 0, overdue: 0, exam: null });
   expect(healthNote(h, '[memory]')).toBeNull();
   expect(healthBadge(h)).toBe('memory well');
-  expect(buildMessages(events, 'S').map((m) => m.content).join('\n')).not.toContain('Your memory is');
+  expect(buildMessages(events, 'S', 200_000).map((m) => m.content).join('\n')).not.toContain('Your memory is');
 });
 
 test('episodes that pile up unremembered make it behind, and many for long make it failing', () => {
@@ -90,7 +90,7 @@ test('the last exam counts: a recall that finds less than the words as they stan
 test('while anything is wrong, the agent is told so in every request, after what it knows', () => {
   const { stretches, now, end } = life(4);
   const late = { ...now, ts: new Date(end + 7 * HOUR).toISOString() };
-  const shown = buildMessages([...stretches.flat(), late], 'S').map((m) => m.content);
+  const shown = buildMessages([...stretches.flat(), late], 'S', 200_000).map((m) => m.content);
   expect(shown[1]).toBe('[memory] Your memory is behind: 4 episodes wait to be remembered, the oldest for 9 hours.');
 });
 

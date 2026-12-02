@@ -14,7 +14,7 @@ const accept=()=>ev({type:'species.accepted',commit,route:'talk'});
 test('matching consent owes one turn, is visible, and does not loop after answer',()=>{
  const events=[reject(),done(),accept()];
  expect(needsTurn(events)).toBe(true);
- expect(buildMessages(events,'system').map(m=>m.content).join('')).toContain('Owner accepted species');
+ expect(buildMessages(events,'system', 200_000).map(m=>m.content).join('')).toContain('Owner accepted species');
  expect(needsTurn([...events,done()])).toBe(false);
  expect(needsTurn([...events,done(),accept()])).toBe(false);
  expect(acceptanceNotes(JSON.parse(JSON.stringify(events))).size).toBe(1);

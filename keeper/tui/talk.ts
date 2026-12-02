@@ -1185,8 +1185,7 @@ export class TalkScreen {
       case '/memory': {
         let lines: string[];
         try {
-          const contextChars = Number(this.o.env.TENERAL_CONTEXT_CHARS);
-          const answer = memoryCommand(readEvents(this.o.paths.journal), arg, this.now(), contextChars > 0 ? Math.floor(contextChars) : undefined);
+          const answer = memoryCommand(readEvents(this.o.paths.journal), arg, this.now(), this.o.env);
           // The word goes to the body, which journals it between turns; this client only says what was asked.
           if (answer.word !== undefined) leaveWord(this.o.paths.owner, answer.word);
           lines = answer.lines;

@@ -97,7 +97,7 @@ function randomJournal(seed: number): JournalEvent[] {
 }
 
 const SYSTEM = 'SYSTEM PROMPT';
-const BUDGETS = [0, 60, 400, 3000, 30_000, undefined];
+const BUDGETS = [1, 60, 400, 3000, 30_000, Number.MAX_SAFE_INTEGER];
 /** Images per request: the default, none, one, an odd number, more than a journal here holds. */
 const LIMITS = [undefined, 0, 1, 3, 100];
 const sizeOf = (list: ReturnType<typeof buildMessages>) => list.reduce(
@@ -352,13 +352,13 @@ test('any journal at any budget gives a request a provider accepts', () => {
         const sight = fuzzSight(max, refused);
         const trimmed = buildMessages(events, SYSTEM, budget, blind ? undefined : sight);
         check(trimmed, budget);
-        checkImages(trimmed, events, sight, budget === undefined);
+        checkImages(trimmed, events, sight, budget === Number.MAX_SAFE_INTEGER);
         if (blind && (sight.asked.length > 0 || trimmed.some((m) => m.images !== undefined))) throw new Error('an image without a way to load one');
         checkResponses(trimmed);
         checkChat(trimmed);
-        const whole = buildMessages(events, SYSTEM, Infinity, blind ? undefined : fuzzSight(max, refused));
+        const whole = buildMessages(events, SYSTEM, Number.MAX_SAFE_INTEGER, blind ? undefined : fuzzSight(max, refused));
         checkIsTail(trimmed, whole);
-        if (budget !== undefined) checkNotWasteful(trimmed, whole, budget);
+        checkNotWasteful(trimmed, whole, budget);
         needsTurn(events);
       } catch (err) {
         throw new Error(`seed ${seed}, budget ${budget}, images ${max}: ${err instanceof Error ? err.message : String(err)}\n${JSON.stringify(events)}`);
@@ -374,7 +374,7 @@ test('which images a request shows changes only when the journal gains an image,
     const events = randomJournal(seed);
     let before: { shown: string[]; slots: number } | null = null;
     for (let length = 0; length <= events.length; length++) {
-      const messages = buildMessages(events.slice(0, length), SYSTEM, Infinity, fuzzSight(4, false));
+      const messages = buildMessages(events.slice(0, length), SYSTEM, Number.MAX_SAFE_INTEGER, fuzzSight(4, false));
       const shown = messages.flatMap((m) => (m.images ?? []).map((image, n) => `${m.tool_call_id ?? m.content}#${n}:${image.name}`));
       const text = JSON.stringify(messages);
       const slots = shown.length + (text.match(/\[an image shown earlier: /g) ?? []).length + (text.match(/\[image not available: the file is missing\]/g) ?? []).length;
@@ -400,7 +400,7 @@ test('the generator covers what it is meant to: calls, results, old shapes', () 
   expect(count((e) => e.type === 'assistant' && Array.isArray(e.toolCalls) && e.toolCalls.some((c) => (c as { name?: unknown } | null)?.name === 'look'))).toBeGreaterThan(50);
   let withImages = 0, onTools = 0, overLimit = 0;
   for (let seed = 1; seed <= 300; seed++) {
-    const messages = buildMessages(randomJournal(seed), SYSTEM, Infinity, fuzzSight(1, false));
+    const messages = buildMessages(randomJournal(seed), SYSTEM, Number.MAX_SAFE_INTEGER, fuzzSight(1, false));
     if (messages.some((m) => m.role === 'user' && m.images)) withImages += 1;
     if (messages.some((m) => m.role === 'tool' && m.images)) onTools += 1;
     if (JSON.stringify(messages).includes('[an image shown earlier: ')) overLimit += 1;

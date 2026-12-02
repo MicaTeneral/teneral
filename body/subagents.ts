@@ -264,7 +264,7 @@ export interface Options {
   /** Who the agent is: a subagent sends as nobody else. */
   id: string;
   limits?: Limits;
-  budgetChars?: number;
+  budgetChars: number;
   /** Called when one has ended and its note is written: the body wakes, and the heart finds the note. */
   onEnded?: () => void;
   /** The first wait after the provider refused a request for its rate, when it named none. Default: fifteen seconds. */

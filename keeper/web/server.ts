@@ -120,8 +120,7 @@ async function command(root: string, session: Session, line: string, env: Record
       tell(session.p.owner, '/heart');
       return { title: 'a pulse', lines: ['Asked for one pulse now: the agent looks at what is its own to do.'] };
     case '/memory': {
-      const chars = Number(env.TENERAL_CONTEXT_CHARS);
-      const answer = memoryCommand(events(), arg, Date.now(), chars > 0 ? Math.floor(chars) : undefined);
+      const answer = memoryCommand(events(), arg, Date.now(), env);
       // The word goes to the body, which journals it between turns; this only says what was asked.
       if (answer.word !== undefined) leaveWord(session.p.owner, answer.word);
       return { title: "the agent's memory", lines: answer.lines };

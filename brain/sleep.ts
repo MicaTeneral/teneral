@@ -1,6 +1,7 @@
+import { requestBudget } from './budget';
 import { readEvents, type EventBody, type JournalEvent, type Usage } from './journal';
 import { frameAsOf, knownAsOf, notesAsOf } from './frame';
-import { DEFAULT_BUDGET, assemble, buildMessages } from './memory';
+import { assemble, buildMessages } from './memory';
 import { DEFAULT_LOGBOOK_CHARS, MEMORY_MARK, entries, pinnedAmong, sizeOf, type Entry } from './logbook';
 import { episodes, thin, type Episode } from './episodes';
 import { PIN_KIND, UNPIN_KIND, pinned, standing } from './owned';
@@ -76,7 +77,7 @@ export interface SleepDeps {
   specs: ToolSpec[];
   system: () => string;
   /** Characters for one request, as for a turn. */
-  budgetChars?: number;
+  budgetChars: number;
   /** Characters the logbook may take in a request, as brain/logbook.ts takes it; past it, memories are made into wider ones. */
   logbookChars?: number;
   /** Characters shown as they happened in a turn's request: looking ahead (brain/agenda.ts) sends what a turn would. */
@@ -524,6 +525,7 @@ export const DID_NOT_FIT = 'the stretch did not fit a request from its beginning
  * failed request writes nothing, and the episode waits on.
  */
 export async function sleep(d: SleepDeps): Promise<Slept> {
+  requestBudget(d.budgetChars);
   const read = d.asked?.by === 'store' ? fromPast(d.asked) : fromJournal(standing(readEvents(d.journal)));
   const episode = read.waiting();
   if (episode === undefined) {
@@ -538,7 +540,7 @@ export async function sleep(d: SleepDeps): Promise<Slept> {
   }
 
   const chars = targetChars(episode.chars);
-  let budget = (d.budgetChars ?? DEFAULT_BUDGET) - JSON.stringify(d.specs).length;
+  let budget = d.budgetChars - JSON.stringify(d.specs).length;
   const near = nearest(d.past, read.notesAsOf(episode), episode, lived);
   // Asked for a way of doing something only where much was done.
   const keptSkills = lived.filter((e) => e.type === 'tool.intent').length >= PROCEDURE_CALLS ? (d.skills?.() ?? null) : null;
@@ -553,6 +555,7 @@ export async function sleep(d: SleepDeps): Promise<Slept> {
   // an episode is measured by when it is cut (brain/episodes.ts); and where even that does not, no memory is asked for.
   const whole = (request: { from: number | null; cut: boolean }): boolean => !request.cut || (request.from !== null && request.from <= begins);
   const made = (room: number): ReturnType<typeof asOfRequest> | null => {
+    if (room <= 0) return null;
     for (const results of [Number.MAX_SAFE_INTEGER, 0]) {
       const request = asOfRequest(d, () => read.asOf(episode), episode, room, ask, results);
       if (whole(request)) return request;
@@ -809,7 +812,7 @@ async function merge(d: SleepDeps, read: Read): Promise<Slept> {
   const sizeOfAll = (messages: ChatMessage[]): number => messages.reduce((n, m) => n + sizeOf(m), 0);
   const chars = Math.min(MERGE_MAX_CHARS, Math.max(MERGE_MIN_CHARS, Math.round(sizeOfAll(parts.flatMap((entry) => entry.messages)) * MERGE_SHARE)));
   const system = d.system().toWellFormed();
-  const room = (d.budgetChars ?? DEFAULT_BUDGET) - JSON.stringify(d.specs).length;
+  const room = d.budgetChars - JSON.stringify(d.specs).length;
   const told = (lived: boolean, material: ChatMessage[]): ChatMessage[] => [
     { role: 'system', content: system }, ...material, { role: 'user', content: mergeQuestion(lived, parts.length, span.start, span.end, chars) },
   ];

@@ -501,11 +501,12 @@ test('smoke: the body sees a throwaway install and a stub endpoint, not the real
   const passed = ['PATH', 'HOME', 'LANG', 'BUN_INSTALL', 'TMPDIR', 'TMP', 'TEMP', 'GIT_CEILING_DIRECTORIES'];
   const set = [
     'TENERAL_GEN', 'TENERAL_JOURNAL', 'TENERAL_WORKSPACE', 'TENERAL_ID', 'TENERAL_INBOX', 'TENERAL_PEERS', 'TENERAL_SOUL',
-    'TENERAL_OWNER', 'TENERAL_BASE_URL', 'TENERAL_API_KEY', 'TENERAL_MODEL', 'TENERAL_HEARTBEAT_MINUTES',
+    'TENERAL_OWNER', 'TENERAL_BASE_URL', 'TENERAL_API_KEY', 'TENERAL_MODEL', 'TENERAL_HEARTBEAT_MINUTES', 'TENERAL_CONTEXT_CHARS',
   ];
   expect(Object.keys(env).filter((name) => !passed.includes(name) && !set.includes(name))).toEqual([]);
   expect(Object.keys(env)).toEqual(expect.arrayContaining(set));
   expect(env.TENERAL_HEARTBEAT_MINUTES).toBe('0');
+  expect(env.TENERAL_CONTEXT_CHARS).toBe('100000');
   expect(env.TENERAL_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/);
   expect(env.TENERAL_API_KEY).toBe('smoke');
   // Everything the body is pointed at lies inside the gate checkout, which no longer exists.

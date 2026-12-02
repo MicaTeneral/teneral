@@ -40,7 +40,7 @@ function setup(events: JournalEvent[], replies: Reply[]) {
     if (next === undefined) throw new Error('the script ran out of replies');
     return next;
   };
-  return { journal, seen, deps: { journal, gen: 'g2', provider, specs: [], system: () => 'SYS' } };
+  return { journal, seen, deps: { budgetChars: 200_000, journal, gen: 'g2', provider, specs: [], system: () => 'SYS' } };
 }
 const answer = (text: string): Reply => ({ text, toolCalls: [] });
 const intention = (text: string, more: Record<string, unknown> = {}) => ev({ type: 'note', kind: INTENTION_KIND, data: { text, ...more } });

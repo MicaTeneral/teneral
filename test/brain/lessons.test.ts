@@ -72,7 +72,7 @@ test('one switch disables both loading and writing', () => {
   const events = proposal([source]);
   process.env.TENERAL_LESSONS = '0';
   expect(lessonText(events)).toBeNull();
-  expect(buildMessages(events, 'S').map(m => m.content).join('\n')).not.toContain('Abort a running');
+  expect(buildMessages(events, 'S', 200_000).map(m => m.content).join('\n')).not.toContain('Abort a running');
 });
 
 async function fixture() {

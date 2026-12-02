@@ -368,16 +368,16 @@ test('a turn offers a fitting skill once, before its first request, and the line
   let asked = 0;
   const offer = (question: string) => { asked += 1; return { hash: 'h'.repeat(64), id: 'tag-a-release', text: `[memory] A skill you keep may fit what was just said: tag-a-release 1.0.0. (${question.slice(0, 10)})` }; };
   const echo = { spec: { name: 'echo', description: '', parameters: {} }, async run() { return 'ok'; } };
-  expect(await runTurn({ journal: path, gen: 'g1', provider, tools: [echo], system: () => 'SYS', ctx, offer })).toBe('done');
+  expect(await runTurn({ budgetChars: 200_000, journal: path, gen: 'g1', provider, tools: [echo], system: () => 'SYS', ctx, offer })).toBe('done');
   // Asked once, for the turn; shown in both rounds, after what was said.
   expect(asked).toBe(1);
   expect(readEvents(path).filter((e) => e.type === 'note' && e.kind === OFFERED_KIND)).toHaveLength(1);
   for (const request of seen) expect(request.filter((m) => m.role === 'user').map((m) => m.content).join('\n')).toContain('A skill you keep may fit what was just said: tag-a-release 1.0.0. (please tag');
   // And it is part of the conversation from then on, as any request made from the journal shows it.
-  expect(buildMessages(readEvents(path), 'SYS').some((m) => m.content?.includes('tag-a-release 1.0.0'))).toBe(true);
+  expect(buildMessages(readEvents(path), 'SYS', 200_000).some((m) => m.content?.includes('tag-a-release 1.0.0'))).toBe(true);
   // A tick of the clock is offered nothing: there is nothing said to fit.
   appendEvent(path, 'g1', { type: 'stimulus', source: 'clock', text: 'tick: tag the release new version' });
   replies.push({ text: 'nothing to do', toolCalls: [] });
-  await runTurn({ journal: path, gen: 'g1', provider, tools: [echo], system: () => 'SYS', ctx, offer });
+  await runTurn({ budgetChars: 200_000, journal: path, gen: 'g1', provider, tools: [echo], system: () => 'SYS', ctx, offer });
   expect(asked).toBe(1);
 });
