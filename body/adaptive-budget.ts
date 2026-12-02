@@ -9,6 +9,7 @@
 // Every input is a journal note this body wrote itself (budget.sent.v1 / budget.refused.v1), so
 // the chooser is rebuildable from the journal and a rollback finds data an older body understands.
 
+import { createHash } from 'node:crypto';
 import { requestBudget } from '../brain/budget';
 import { contextWindow } from '../brain/providers';
 import type { JournalEvent } from '../brain/journal';
@@ -53,6 +54,7 @@ export interface BudgetReport {
 }
 
 export interface BudgetDecision {
+  restartKey?: string;
   budgetChars: number;
   windowTokens: number | null;
   report: BudgetReport;
@@ -161,5 +163,35 @@ export function decideBudget(events: JournalEvent[], windowTokens: number | null
 /** The configured ceiling, when given, is binding even before there are usage samples. */
 export function configuredBudget(events: JournalEvent[], env: Record<string, string | undefined>): BudgetDecision {
   const ceiling = env.TENERAL_CONTEXT_CHARS;
-  return decideBudget(events, contextWindow(env.TENERAL_PROVIDER ?? '', env.TENERAL_MODEL ?? ''), ceiling === undefined ? undefined : Number(ceiling));
+  const window = contextWindow(env.TENERAL_PROVIDER ?? '', env.TENERAL_MODEL ?? '');
+  const key = createHash('sha256').update(JSON.stringify([env.TENERAL_PROVIDER, env.TENERAL_MODEL, env.TENERAL_BASE_URL, window, ceiling, env.TENERAL_TAIL_CHARS, env.TENERAL_LOGBOOK_CHARS])).digest('hex');
+  // Use only the uninterrupted run of this configuration. Unkeyed history can still
+  // inform the ordinary estimator at migration, but cannot supply an anchor.
+  const history = events.filter(e => e.type === 'note' && (e.kind === SENT_KIND || e.kind === REFUSED_KIND));
+  let start = history.length;
+  while (start && (history[start-1] as {data?: {restartKey?: string}}).data?.restartKey === key) start--;
+  const keyed = history.slice(start);
+  const samples = keyed.length || history.some(e => (e as {data?: {restartKey?: string}}).data?.restartKey) ? keyed : history;
+  const choice = decideBudget(samples, window, ceiling === undefined ? undefined : Number(ceiling));
+  const last = keyed.findLast(e => e.type === 'note' && e.kind === SENT_KIND);
+  const prior = last?.type === 'note' ? (last.data as {budget?:number})?.budget : undefined;
+  // Never hold a budget above the current live refusal cap or owner's ceiling.
+  // During the initial migration a valid legacy refusal still counts, but older
+  // usage cannot anchor a keyed writer. Never carry it across a different key.
+  const firstKeyedRun = !history.slice(0, start).some(e => (e as {data?: {restartKey?: string}}).data?.restartKey);
+  let live = false, sends = 0;
+  const safetyHistory = firstKeyedRun ? history : keyed;
+  for (let i = safetyHistory.length - 1; i >= 0 && sends <= REFUSAL_WINDOW; i--) {
+    const e = safetyHistory[i]!;
+    if (e.type !== 'note') continue;
+    if (e.kind === SENT_KIND && readSent(e.data)) sends++;
+    const refusal = e.kind === REFUSED_KIND && readRefused(e.data);
+    if (refusal) {
+      choice.budgetChars = Math.min(choice.budgetChars, Math.max(MIN_BUDGET_CHARS, round(refusal.chars * 0.8)));
+      live = true;
+      break;
+    }
+  }
+  if (!live && typeof prior === 'number' && Number.isSafeInteger(prior) && prior > 0 && prior <= Number(ceiling ?? Infinity) && Math.abs(choice.budgetChars - prior) <= prior * 0.025) choice.budgetChars = prior;
+  return { ...choice, restartKey: key };
 }
