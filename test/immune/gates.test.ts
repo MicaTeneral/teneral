@@ -168,7 +168,7 @@ test('the checkout the checks ran in is gone afterwards, whether they passed or 
   expect(leftovers(dir)).toEqual({ trees: [], worktrees: 1 });
 });
 
-test('a checkout left behind by a gate run that was killed does not block the next one', async () => {
+test('a foreign checkout does not block a gate and is not swept', async () => {
   const { dir, seed } = makeRepo({ 'body/a.ts': 'a\n' });
   writeFiles(dir, { 'body/a.ts': 'b\n' });
   const next = commitAll(dir, 'change');
@@ -177,7 +177,7 @@ test('a checkout left behind by a gate run that was killed does not block the ne
   writeFiles(stale, { 'junk.txt': 'x\n' });
 
   expect(await runGates(dir, seed, next, [{ gate: 'content', cmd: ['bash', '-c', 'grep -q b body/a.ts && test ! -e junk.txt'] }])).toEqual(OK);
-  expect(leftovers(dir)).toEqual({ trees: [], worktrees: 1 });
+  expect(leftovers(dir)).toEqual({ trees: [`gate-${next.slice(0, 12)}`], worktrees: 2 });
 });
 
 test('a symlink committed under body/ is rejected and named', async () => {
