@@ -33,6 +33,7 @@ import { WITHDRAW_KIND, fromOwner, ownWords, standsIn } from './owned';
 export const FACT_KIND = 'memory.fact.v1';
 export const INTENTION_KIND = 'memory.intention.v1';
 /** A fact seen to hold still: `{ fact, episode }`, the fact's id and the stretch that showed it. Written with a memory (brain/sleep.ts). */
+export const QUESTION_SENT_KIND = 'memory.question.sent.v1';
 export const CONFIRMED_KIND = 'memory.fact.confirmed.v1';
 /** A fact not set down, replaced or confirmed for this many days is shown with a word of caution: the world it was true of has had time to change. */
 export const UNCONFIRMED_DAYS = 60;
@@ -86,6 +87,8 @@ export const ORIGINS = ['own', 'ask'] as const;
 export type Origin = (typeof ORIGINS)[number];
 
 export interface IntentionData {
+  /** Group id for an explicit owner decision, not a permission. */
+  decision?: string;
   text: string;
   /** Absent for what was taken on for the owner or anyone else. */
   origin?: Origin;
@@ -136,6 +139,7 @@ export interface WorkState {
    * then go on to that" is held: the second is on the agenda from the start, and is not lost when the first is closed.
    */
   after?: string;
+  ownerDecision?: string;
   /** When this state was recorded: the time of the note that holds it. Worked out, never stored. */
   at?: string;
   outcome?: string;
@@ -173,6 +177,7 @@ function workState(d: Record<string, unknown>): WorkState | undefined {
   const w = (base !== undefined && typeof base === 'object' && base !== null ? base : d) as Record<string, unknown>;
   if ((w.status !== 'queued' && w.status !== 'waiting') || !short(w.next, 4000) || !Number.isSafeInteger(w.attempts) || (w.attempts as number) < 0) return undefined;
   const state: WorkState = { status: w.status, next: w.next as string, attempts: w.attempts as number, resumeAt: Number.isFinite(w.resumeAt) ? w.resumeAt as number : 0 };
+  if (w.status === 'waiting' && short(w.ownerDecision, 80)) state.ownerDecision = w.ownerDecision;
   if (w.status === 'waiting' && Number.isFinite(w.checkAt) && (w.checkAt as number) > 0) state.checkAt = w.checkAt as number;
   if (w.status === 'waiting' && typeof w.after === 'string' && w.after !== '' && w.after.length <= 80) state.after = w.after;
   for (const key of ['outcome', 'recovery', 'evidence'] as const) if (w[key] !== undefined) {
@@ -198,7 +203,7 @@ export interface KnownState {
 export const knownStart = (): KnownState => ({ facts: new Map(), intentions: new Map(), gone: new Set() });
 
 /** The kinds of notes `knownStep` reads; beside them it reads every reply, for the marks of what waits. */
-export const KNOWN_NOTES: readonly string[] = [FACT_KIND, INTENTION_KIND, DONE_KIND, FORGET_KIND, ALLOWED_KIND, WORK_KIND, WITHDRAW_KIND, CONFIRMED_KIND];
+export const KNOWN_NOTES: readonly string[] = [FACT_KIND, INTENTION_KIND, QUESTION_SENT_KIND, DONE_KIND, FORGET_KIND, ALLOWED_KIND, WORK_KIND, WITHDRAW_KIND, CONFIRMED_KIND];
 
 /** Takes one more event into `state`. Returns whether anything in it may have changed. Notes are the body's to write, so none is taken on trust. */
 export const knownStep = (state: KnownState, e: JournalEvent): boolean => step(state, e);
@@ -225,22 +230,19 @@ function step(state: KnownState, e: JournalEvent): boolean {
     }
     return true;
   }
-  if (e.type === 'assistant') {
-    // What waits for the owner has been put to them once the agent has said it, with its mark.
-    // In a reply, or in what it gave a tool: an agent that can write to its owner elsewhere asks there.
-    const r = e as { text?: unknown; toolCalls?: unknown };
-    const said = `${typeof r.text === 'string' ? r.text : ''}\n${Array.isArray(r.toolCalls) && r.toolCalls.length > 0 ? JSON.stringify(r.toolCalls) : ''}`;
-    let put = false;
-    if (said.length > 1) {
-      for (const i of intentions.values()) {
-        if (!i.waits || i.ended !== undefined || !said.includes(i.mark)) continue;
-        if (!i.put || Date.parse(e.ts) - Date.parse(i.putAt ?? '') >= SAME_ASKING_MS) i.puts += 1;
-        i.put = true;
-        i.putAt = e.ts;
-        put = true;
-      }
+  if (e.type === 'assistant' || (e.type === 'note' && e.kind === QUESTION_SENT_KIND)) {
+    const intention = e.type === 'note' ? (e.data as { intention?: unknown } | null)?.intention : undefined;
+    let changed = false;
+    for (const i of intentions.values()) {
+      if (!i.waits || i.ended !== undefined || gone.has(i.id)) continue;
+      if (e.type === 'assistant' ? !(typeof e.text === 'string' && e.text.includes(i.mark)) : intention !== i.id) continue;
+      if (i.putAt !== undefined && Date.parse(e.ts) <= Date.parse(i.putAt)) continue;
+      if (!i.put || Date.parse(e.ts) - Date.parse(i.putAt ?? '') >= SAME_ASKING_MS) i.puts += 1;
+      i.put = true;
+      i.putAt = e.ts;
+      changed = true;
     }
-    return put;
+    return changed;
   }
   if (e.type !== 'note' || typeof e.data !== 'object' || e.data === null) return false;
   const d = e.data as Record<string, unknown>;
@@ -262,6 +264,7 @@ function step(state: KnownState, e: JournalEvent): boolean {
     const unsure = origin === 'own' && d.unsure === true;
     intentions.set(e.id, {
       id: e.id, mark: markOf('I', e.id), at: e.ts, text: d.text, waits: origin === 'ask' || unsure, put: false, puts: 0,
+      ...(origin === 'ask' && !d.to && short(d.decision, 80) ? { decision: d.decision } : {}),
       ...(origin === undefined ? {} : { origin }), ...(unsure ? { unsure: true as const } : {}),
       ...((origin === 'ask' || unsure) && text(d.to) ? { to: d.to.trim().slice(0, 200) } : {}),
       ...(typeof d.due === 'string' && DAY.test(d.due) ? { due: d.due } : {}), ...(text(d.episode) ? { episode: d.episode } : {}),
@@ -285,6 +288,15 @@ function step(state: KnownState, e: JournalEvent): boolean {
     const ended = intentions.get(d.intention);
     // What waited for a word ends by that word; anything else ends as the record says, done unless it says dropped.
     if (ended !== undefined && ended.ended === undefined) {
+      if (ended.decision !== undefined) {
+        // Reflection and settle can close ordinary intentions but cannot supply an owner's answer.
+        if (!text(d.answer) || !text(d.answerEvent) || gone.has(ended.id)) return false;
+        for (const task of intentions.values()) {
+          if (gone.has(task.id) || task.waits || task.work?.ownerDecision !== ended.decision) continue;
+          const { ownerDecision, checkAt, after, ...work } = task.work;
+          task.work = { ...work, status: 'queued', next: `Review the owner's answer: ${d.answer}. Reassess the task within existing permissions.`.slice(0, 4000), attempts: 0, resumeAt: Date.parse(e.ts), at: e.ts };
+        }
+      }
       ended.ended = ended.waits ? (ended.unsure === true ? 'refused' : 'answered') : d.ended === 'dropped' ? 'dropped' : 'done';
       ended.endedAt = e.ts;
       ended.endedGen = e.gen;
@@ -330,6 +342,13 @@ export const KNOWN_CHARS = 6000;
 /** Characters the agent's own ideas may take there. Past it the oldest are left out of the list, not off the agenda. */
 export const OWN_CHARS = 4000;
 
+/** Membership is computed when shown: tasks can change their blocker. */
+export function affected(i: Intention, held: Pick<Known, 'intentions'>): string {
+  if (!i.decision) return '';
+  const tasks = held.intentions.filter(t => t.work?.ownerDecision === i.decision);
+  return tasks.length ? ` Affected tasks: ${tasks.map(t => `${t.mark} ${t.text}`).join('; ')}.` : '';
+}
+
 /**
  * What is known, as the agent is shown it in every request: the facts that hold, each with its
  * mark and its source, and the open intentions, with those that are due said to be due. `today`
@@ -370,7 +389,7 @@ export function knownText(held: Pick<Known, 'facts' | 'intentions'>, today: stri
       + 'Put each, with its mark, to whom it is for, where you judge they will see it. When the answer comes: `allowed` with your owner\'s own words for an idea they say yes to, `done` for a question answered or an idea refused.');
     for (const i of asks) {
       const whom = i.unsure === true ? ' [an idea, may I? for your owner]' : ` [for ${i.to ?? 'your owner'}]`;
-      lines.push(`${i.mark}${whom}${i.put ? ` [asked ${(i.putAt ?? '').slice(0, 10)}, no answer yet]` : ' [not yet asked]'} ${i.text}`);
+      lines.push(`${i.mark}${whom}${i.put ? ` [asked ${(i.putAt ?? '').slice(0, 10)}, no answer yet]` : ' [not yet asked]'} ${i.text}${affected(i, held)}`);
     }
   }
   if (held.facts.length > 0) {

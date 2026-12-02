@@ -1,6 +1,6 @@
 import { WORKING_DAYS, WORKING_KIND, countedOf, workingText, type Counted } from './working';
 import { appendEvent, type EventBody, type JournalEvent, type Usage } from './journal';
-import { DONE_KIND, INTENTION_KIND, WORK_KIND, agenda, known, type Intention, type IntentionData, type Known, type WorkState } from './known';
+import { DONE_KIND, INTENTION_KIND, WORK_KIND, affected, agenda, known, type Intention, type IntentionData, type Known, type WorkState } from './known';
 import { MEMORY_MARK } from './logbook';
 import { requestFrom } from './frame';
 import { DEFAULT_BUDGET } from './memory';
@@ -33,6 +33,20 @@ import type { SleepDeps, Slept } from './sleep';
 export function put(d: Pick<SleepDeps, 'journal' | 'gen' | 'append'>, body: EventBody): void {
   if (d.append) d.append(body);
   else appendEvent(d.journal, d.gen, body);
+}
+
+/** Reuse a journaled question, or one just buffered in this settle pass. */
+export function ownerDecisions(d: Pick<SleepDeps, 'journal' | 'gen' | 'append'>, held: Known) {
+  const open = new Map(held.intentions.flatMap(i => i.decision ? [[i.text, i.decision] as const] : []));
+  return (action: string): string => {
+    const text = action.trim().replace(/\s+/g, ' ');
+    const existing = open.get(text);
+    if (existing) return existing;
+    const decision = crypto.randomUUID();
+    put(d, { type: 'note', kind: INTENTION_KIND, data: { origin: 'ask', text, decision } });
+    open.set(text, decision);
+    return decision;
+  };
 }
 
 export const REFLECTION_KIND = 'memory.reflection.v1';
@@ -185,7 +199,7 @@ export function reflectionDueOf(notes: JournalEvent[], held: Known, idleSince: (
 /** What the agent is asked, after everything a turn would show it. */
 export function reflectQuestion(held: Known, measured = '', now = Date.now(), working = ''): string {
   const own = held.intentions.filter((i) => i.origin === 'own').length;
-  const stale = held.intentions.filter((i) => !i.waits && i.work?.status === 'waiting' && now - Date.parse(i.work.at ?? i.at) >= STALE_DAYS * DAY_MS);
+  const stale = held.intentions.filter((i) => !i.waits && i.work?.status === 'waiting' && !i.work.ownerDecision && now - Date.parse(i.work.at ?? i.at) >= STALE_DAYS * DAY_MS);
   return [
     `${MEMORY_MARK} Nothing is asked of you at this moment, and you have remembered a good deal since you last looked over what you are doing. `
     + 'Look over it now: your memories, what you know and what you mean to do, all above. Think ahead, not back. Not what happened: what follows from it.',
@@ -420,7 +434,7 @@ export function reportAsk(events: JournalEvent[], now: number, everyMs = DAY_MS,
   const brief = (text: string): string => (text.length > 120 ? `${text.slice(0, 119)}…` : text).replace(/\s+/g, ' ');
   const ended = [...held.intentions, ...held.closed].filter((i) => i.ended !== undefined && (i.endedAt ?? '') > since && ownIdea.has(i.id)).slice(-LISTED).map((i) => `- ${i.ended}${rolledBack.has(i.endedGen ?? '') ? ' (that generation was rolled back)' : ''}: ${brief(i.text)}`);
   const added = held.intentions.filter((i) => i.at > since && i.origin === 'own' && !i.waits && !ownIdea.has(i.id)).slice(-LISTED).map((i) => `- ${i.mark} ${brief(i.text)}`);
-  const waiting = held.intentions.filter((i) => i.waits && i.to === undefined).slice(-LISTED).map((i) => `- ${i.mark} ${brief(i.text)}`);
+  const waiting = held.intentions.filter((i) => i.waits && i.to === undefined).slice(-LISTED).map((i) => `- ${i.mark} ${brief(i.text)}${affected(i, held)}`);
   // What was put to the owner and has had no answer for a day is told again with the day's report, all of it in one message,
   // whether or not anything else is to be told: after its few reminders a question would otherwise wait in silence for good.
   const unanswered = held.intentions.filter((i) => i.waits && i.to === undefined && i.put && now - Date.parse(i.putAt ?? '') >= DAY_MS).length;
@@ -457,7 +471,7 @@ const LOOK_FIRST_MS = 30 * 60_000;
  */
 export function followUps(held: Known, now: number): Intention[] {
   return held.intentions.filter((i) => {
-    if (i.waits || i.work?.status !== 'waiting') return false;
+    if (i.waits || i.work?.status !== 'waiting' || i.work.ownerDecision) return false;
     if (i.work.checkAt !== undefined) return i.work.checkAt <= now;
     return now - Date.parse(i.work.at ?? i.at) >= MISSED_MS;
   });
@@ -533,7 +547,7 @@ export function offered(held: Known, now: number, idle = 0, report = ''): string
     'First, what waits for an answer and is to be put now:',
     ...unasked.slice(0, OFFERED).map((i) => {
       const whom = i.unsure === true ? '[an idea, may I? for your owner] ' : `[for ${i.to ?? 'your owner'}] `;
-      return `${i.mark} ${whom}${i.put ? `[asked ${(i.putAt ?? '').slice(0, 10)}, no answer yet: remind them] ` : '[not yet asked] '}${line(i.text)}`;
+      return `${i.mark} ${whom}${i.put ? `[asked ${(i.putAt ?? '').slice(0, 10)}, no answer yet: remind them] ` : '[not yet asked] '}${i.decision ? i.text : line(i.text)}${affected(i, held)}`;
     }),
     'Put each to whom it is for, with its mark and short enough to answer in a line, by the way you judge they will see it soonest; which way that is, is yours to choose. '
     + 'What you say in your reply here your owner reads when they next come to you, and no one else does. A reminder is one line, not the case made again. '
@@ -576,7 +590,7 @@ export interface Left {
   /** Ready now: a new commitment, or by its mark one already held, with its first step. */
   next: { mark?: string; text: string; step: string }[];
   /** Waiting: for what, and in how many minutes to look again when nothing will announce it. */
-  waiting: { mark?: string; text: string; step: string; minutes?: number; after?: string }[];
+  waiting: { mark?: string; text: string; step: string; minutes?: number; after?: string; owner?: true }[];
   done: Looked['done'];
 }
 
@@ -596,7 +610,7 @@ export function settleQuestion(cut = false): string {
     'Waiting:\n- [owner] <the commitment> => <what you need from your owner before you can go on>\n- [arrives] <the commitment> => <the message, review or notification it waits for>\n'
     + '- [45m] <the commitment> => <what you will go and look at then; m, h or d>\n- I1a2b3c4 [2h] => <the same, for something already in your list>\n'
     + '- [after I1a2b3c4] <the commitment that follows that one> => <its first step, taken when that one is closed>\n'
-    + 'In the brackets: owner or arrives when you will be told, and nothing is to be looked at meanwhile; a time only when nothing will tell you and you must go and look; after and a mark when it follows something of your own.',
+    + 'Use owner only for an action only your owner can take; repeat its wording for tasks sharing it. In the brackets: owner or arrives when you will be told, and nothing is to be looked at meanwhile; a time only when nothing will tell you and you must go and look; after and a mark when it follows something of your own.',
     'Done:\n- I1a2b3c4 [done] <how it ended>\n- I1a2b3c4 [dropped] <why it is given up>',
   ].join('\n\n');
 }
@@ -639,7 +653,7 @@ export function parseSettle(reply: string): Left | { problem: string } {
       const minutes = time === null ? undefined : Math.min(60 * 24 * 30, Math.max(1, Number(time[1]) * (time[2] === 'h' ? 60 : time[2] === 'd' ? 1440 : 1)));
       // [after I1a2b3c4]: it comes after another commitment, and is taken up when that one is closed.
       const after = /^after\s+(I[0-9a-zA-Z]{4,8})$/i.exec(tagged?.[1]?.trim() ?? '')?.[1];
-      found.waiting.push({ ...mark, text, step, ...(minutes === undefined ? {} : { minutes }), ...(after === undefined ? {} : { after }) });
+      found.waiting.push({ ...mark, text, step, ...(tag === 'owner' ? { owner: true as const } : {}), ...(minutes === undefined ? {} : { minutes }), ...(after === undefined ? {} : { after }) });
     }
   }
   return headed ? found : { problem: 'it had none of the lists "Next:", "Waiting:", "Done:" and was not the one word "Nothing"' };
@@ -682,15 +696,16 @@ export async function settle(d: SleepDeps, events: JournalEvent[], now = Date.no
     if (!('problem' in left)) {
       const open = (mark: string | undefined): Intention | undefined => (mark === undefined ? undefined : held.intentions.find((i) => i.mark === mark && !i.waits));
       const said = new Set(held.intentions.map((i) => i.text));
-      const record = (item: Left['next'][number], status: WorkState['status'], minutes?: number, after?: string): boolean => {
+      const decision = ownerDecisions(d, held);
+      const record = (item: Left['next'][number], status: WorkState['status'], minutes?: number, after?: string, owner?: true): boolean => {
         const old = open(item.mark);
         // A mark that names nothing open, or words already held, sets nothing down.
         if (old === undefined && (item.mark !== undefined || said.has(item.text))) return false;
         const attempts = old?.work !== undefined && old.work.next === item.step && old.work.status === status ? old.work.attempts : 0;
-        const { at: _, checkAt: __, after: ___, ...kept } = old?.work ?? ({} as Partial<WorkState>);
+        const { at: _, checkAt: __, after: ___, ownerDecision: ____, ...kept } = old?.work ?? ({} as Partial<WorkState>);
         // What it comes after must be open and another: one that is already closed leaves this ready, which is said by Next, not here.
         const first = after === undefined ? undefined : held.intentions.find((i) => i.mark === after && i.id !== old?.id && !ended.has(i.id));
-        const work: WorkState = { ...kept, status, next: item.step, attempts, resumeAt: now, ...(status === 'waiting' && minutes !== undefined ? { checkAt: now + minutes * 60_000 } : {}), ...(status === 'waiting' && first !== undefined ? { after: first.id } : {}) };
+        const work: WorkState = { ...kept, status, next: item.step, attempts, resumeAt: now, ...(owner ? { ownerDecision: decision(item.step) } : {}), ...(status === 'waiting' && minutes !== undefined ? { checkAt: now + minutes * 60_000 } : {}), ...(status === 'waiting' && first !== undefined ? { after: first.id } : {}) };
         if (old === undefined) {
           said.add(item.text);
           put(d, { type: 'note', kind: INTENTION_KIND, data: { text: item.text, work } });
@@ -702,14 +717,14 @@ export async function settle(d: SleepDeps, events: JournalEvent[], now = Date.no
       const ended = new Set<string>();
       for (const settled of left.done) {
         const item = held.intentions.find((i) => i.mark === settled.mark);
-        if (item === undefined || ended.has(item.id)) continue;
+        if (item === undefined || item.decision || ended.has(item.id)) continue;
         ended.add(item.id);
         put(d, { type: 'note', kind: DONE_KIND, data: { intention: item.id, how: settled.how, ...(settled.ended === undefined ? {} : { ended: settled.ended }) } });
         closed += 1;
       }
       const live = <T extends { mark?: string }>(items: T[]): T[] => items.filter((item) => !ended.has(open(item.mark)?.id ?? ''));
       const next = live(left.next).filter((item) => record(item, 'queued')).length;
-      const waiting = live(left.waiting).filter((item) => record(item, 'waiting', item.minutes, item.after)).length;
+      const waiting = live(left.waiting).filter((item) => record(item, 'waiting', item.minutes, item.after, item.owner)).length;
       put(d, { type: 'note', kind: SETTLE_KIND, data: { next, waiting, closed, ...(usage ? { usage } : {}) } });
       return 'reflected';
     }

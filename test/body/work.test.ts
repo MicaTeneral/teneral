@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendEvent, readEvents } from '../../brain/journal';
 import { agenda, INTENTION_KIND, known, knownText } from '../../brain/known';
+import { library, ray } from '../brain/rayforce';
+import { openStore } from '../../brain/store';
+import { knownProjection, knownFrom } from '../../brain/known-table';
+import { toAsk } from '../../brain/agenda';
 import { dueWork, heldByInterrupt, work, workDueAt } from '../../body/work';
 
 /** The heart asks `dueWork` between turns (heart/coordinator.ts); here a timer stands in for it, held off while `busy`. */
@@ -11,7 +15,8 @@ const resumeWork = (journal: string, gen: string, busy: () => boolean, now: () =
   const timer = setInterval(() => { if (busy()) return; const s = dueWork(journal, gen, now()); if (s !== null) emit(s); }, ms);
   return () => clearInterval(timer);
 };
-import type { ToolContext } from '../../body/tools';
+import { chatSend, register } from '../../body/chat-tools';
+import { TOOLS, type ToolContext } from '../../body/tools';
 
 const setup = () => {
   const dir = mkdtempSync(join(tmpdir(), 'work-journal-'));
@@ -231,4 +236,51 @@ test('the time of the next thing due is the earliest that the scheduler would ta
     await work.run({ status: 'queued', task: 'a step', next: 'take it' }, s.ctx);
     expect(workDueAt(readEvents(s.journal))!).toBeLessThan(at);
   } finally { rmSync(s.dir, { recursive: true }); }
+});
+
+test('seven synthetic waits share one durable owner decision', async () => {
+  const s = setup();
+  try {
+    for (let n = 1; n <= 7; n++) await work.run({ status: 'waiting', task: `Fixture ${n}`, next: 'Prepare draft', ownerAsk: 'Which sample color?' }, s.ctx);
+    const held = known(readEvents(s.journal));
+    const asks = held.intentions.filter(i => i.origin === 'ask');
+    expect(asks).toHaveLength(1);
+    expect(asks[0]?.text).toBe('Which sample color?');
+    const ask = asks[0]!;
+    for (let n = 1; n <= 7; n++) expect(knownText(held, '2026-01-01', '')).toContain('Fixture ' + n);
+    await work.run({status:'queued',task:'Own check',next:'Read the fixture'},s.ctx);
+    await work.run({status:'waiting',task:'External review',next:'Wait for reviewer'},s.ctx);
+    // Merely drafting a tool call is not a confirmed delivery to the owner.
+    appendEvent(s.journal,'g1',{type:'assistant',text:'',toolCalls:[{id:'draft',name:'chat_send',args:{question_mark:ask.mark}}]});
+    const reopened = known(readEvents(s.journal));
+    expect(toAsk(reopened, Date.now()).map(i => i.mark)).toEqual([ask.mark]);
+    let messages: string[]=[];
+    register({name:'fixturewait',limit:2000,knows:()=>true,reply:async()=>'',send:async(_ctx,_to,content)=>{messages.push(content);return 'received';}});
+    s.ctx.isOwner=(service,user)=>service==='fixturewait' && user==='owner';
+    await chatSend.run({service:'fixturewait',user:'owner',content:ask.text,question_mark:ask.mark},s.ctx);
+    expect(messages).toHaveLength(1);
+    for(let n=1;n<=7;n++) expect(messages[0]).toContain('Fixture '+n);
+    expect(messages[0]).not.toContain('External review');
+    expect(toAsk(known(readEvents(s.journal)),Date.now())).toHaveLength(0);
+    const checkPersisted = () => {
+      if (!library) return;
+      const st = openStore(ray(),s.journal,undefined,[knownProjection()]);
+      st.persist();
+      let steps=0; const p=knownProjection();
+      openStore(ray(),s.journal,undefined,[{...p,step(e,seq){steps++;return p.step(e,seq)}}]);
+      expect(steps).toBe(0);
+      expect(knownFrom(ray())).toEqual(known(readEvents(s.journal)));
+    };
+    checkPersisted();
+    const close=TOOLS.find(t=>t.spec.name==='done')!;
+    const args={intention:ask.mark,how:'color selected',words:'Use blue.'};
+    await expect(close.run(args,s.ctx)).rejects.toThrow('owner');
+    appendEvent(s.journal,'g1',{type:'stimulus',source:'terminal',text:'Use blue.'});
+    await close.run(args,s.ctx);
+    const after=known(readEvents(s.journal));
+    expect(after.intentions.filter(i=>i.text.startsWith('Fixture ')&&i.work?.status==='queued')).toHaveLength(7);
+    expect(after.intentions.find(i=>i.text==='External review')?.work?.status).toBe('waiting');
+    expect(after.facts).toHaveLength(0);
+    checkPersisted();
+  } finally { rmSync(s.dir, { recursive: true, force: true }); }
 });

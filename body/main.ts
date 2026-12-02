@@ -209,7 +209,7 @@ const subagents = new Subagents({
 const ownTools = [...TOOLS, ...SKILL_TOOLS, subagentTool(subagents)];
 // Always there, like any other tool: what a script may call is said by each tool itself (body/script.ts).
 const allTools = [...ownTools, scriptTool(ownTools)];
-const ctx: ToolContext = { workspace, journal, gen, mutationCommit: null, id, inbox: inboxDir, peers: env('TENERAL_PEERS'), soul: soulDir, past, community, toolNames: allTools.map(t => t.spec.name) };
+const ctx: ToolContext = { isOwner: (service, user) => owners.is(service, user), workspace, journal, gen, mutationCommit: null, id, inbox: inboxDir, peers: env('TENERAL_PEERS'), soul: soulDir, past, community, toolNames: allTools.map(t => t.spec.name) };
 ctx.skills = openSkills(ctx);
 try { seedBuiltIn(ctx); } catch (err) { say(`[skills] the built-in skills were not seeded: ${err instanceof Error ? err.message : String(err)}`); }
 // A verification holds for one generation: the enabled skills are verified again for this one, so that they go on being found and offered.

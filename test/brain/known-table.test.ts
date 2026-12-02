@@ -65,7 +65,7 @@ test('the step taken event by event gives what the journal read whole gives', ()
   // Something said to the agent changes nothing; a reply does only when it names what waits.
   expect(changed[0]).toBe(false);
   expect(changed.at(-1)).toBe(false);
-  expect(events.map((e, i) => (e.type === 'assistant' ? changed[i] : null)).filter((c) => c !== null)).toEqual([true, true, true, false]);
+  expect(events.map((e, i) => (e.type === 'assistant' ? changed[i] : null)).filter((c) => c !== null)).toEqual([true, false, true, false]);
 });
 
 real('the tables of the database hold what is known, as the journal read whole gives it', () => {

@@ -5,7 +5,7 @@
 import { episodes, type Episode } from '../brain/episodes';
 import type { JournalEvent } from '../brain/journal';
 import { initiative, initiativeText } from '../brain/agenda';
-import { agenda, known } from '../brain/known';
+import { affected, agenda, known } from '../brain/known';
 import { PIN_SHARE, pinnedAmong } from '../brain/logbook';
 import { DEFAULT_BUDGET } from '../brain/memory';
 import { standing, type Word } from '../brain/owned';
@@ -61,7 +61,7 @@ function page(events: JournalEvent[], now: number): string[] {
   const asked = (i: (typeof asks)[number]): string => (i.put ? `asked ${(i.putAt ?? '').slice(0, 10)}` : 'not yet asked');
   if (mine.length > 0) {
     lines.push('', 'Waiting for your word. Answer the agent wherever you talk to it; an idea it is not sure of is kept until you say yes or no:');
-    lines.push(...mine.map((i) => `  ${i.mark}  ${i.unsure === true ? 'idea    ' : 'question'}  ${asked(i).padEnd(16)}  ${brief(i.text, 90)}`));
+    lines.push(...mine.map((i) => `  ${i.mark}  ${i.unsure === true ? 'idea    ' : 'question'}  ${asked(i).padEnd(16)}  ${i.decision ? i.text : brief(i.text, 90)}${affected(i, held)}`));
   }
   if (others.length > 0) {
     lines.push('', 'Questions the agent has for others:');

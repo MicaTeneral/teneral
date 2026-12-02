@@ -27,6 +27,7 @@ import { Clipped, clip } from './text';
 import { JOB_KIND, jobHistory, jobName, jobStatus, listJobs, stopJob, trackBackground } from './jobs';
 
 export interface ToolContext {
+  isOwner?: (service: string, user: string) => boolean;
   /** The candidate worktree: the only copy of the code the agent edits. */
   workspace: string;
   journal: string;
@@ -708,7 +709,7 @@ const done: Tool = {
         how: { type: 'string', description: 'How it ended: what was done, why it is given up, or what the answer was and who gave it' },
         ended: { type: 'string', enum: ['done', 'dropped'], description: 'done: it was carried out (the default). dropped: it is given up' },
         rule: { type: 'string', description: 'What your owner does not want, or wants, as widely as they said it and no wider, in a sentence that can be understood on its own. Only when their answer says it' },
-        words: { type: 'string', description: "With `rule`: your owner's own words, copied exactly from their message" },
+        words: { type: 'string', description: "Required for a shared owner decision, or with `rule`: your owner's own words, copied exactly from their message" },
       },
       required: ['intention', 'how'],
     },
@@ -721,8 +722,11 @@ const done: Tool = {
     const ended = optional(args, 'ended');
     if (ended !== undefined && ended !== 'done' && ended !== 'dropped') throw new Error('ended must be done or dropped');
     const words = optional(args, 'words')?.trim() ?? '';
-    const kept = ruleFact(ctx, optional(args, 'rule'), words === '' ? null : ownerSaidOf(ctx, found as Intention, words));
-    appendEvent(ctx.journal, ctx.gen, { type: 'note', kind: DONE_KIND, data: { intention: found.id, how: str(args, 'how'), ...(ended === 'dropped' ? { ended } : {}) } });
+    const said = words === '' ? null : ownerSaidOf(ctx, found as Intention, words);
+    const decision = (found as Intention).decision;
+    if (decision && !said) throw new Error("For this owner decision, copy words from your owner's answer after the question was recorded");
+    const kept = ruleFact(ctx, optional(args, 'rule'), said);
+    appendEvent(ctx.journal, ctx.gen, { type: 'note', kind: DONE_KIND, data: { intention: found.id, how: str(args, 'how'), ...(decision && said ? { answer: words, answerEvent: said.id } : {}), ...(ended === 'dropped' ? { ended } : {}) } });
     // A step that is done is where the larger thing it belonged to is most easily lost: nothing else asks what follows.
     const after = ended === 'dropped' ? '' : ' If it was one step of something larger, or whoever asked named something to go on to after it, that is not closed with it: unless it already stands on your agenda, set it down now with `work`, or nothing will take it up. (What you had set down as coming after this one is ready now, and you are woken for it.)';
     return `Closed ${found.mark}: ${found.text}${kept}${after}`;

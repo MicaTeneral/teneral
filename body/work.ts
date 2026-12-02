@@ -5,7 +5,7 @@ import { standing } from '../brain/owned';
 import { DONE_KIND, INTENTION_KIND, LEGACY_WORK_KIND, WORK_KIND, agenda, byMark, known, type Intention, type Known, type WorkState } from '../brain/known';
 import type { Tool } from './tools';
 import type { Stimulus } from './sensors';
-import { lookedAt } from '../brain/agenda';
+import { lookedAt, ownerDecisions } from '../brain/agenda';
 
 export type WorkStatus = 'queued' | 'waiting' | 'done';
 export interface WorkUpdate {
@@ -19,6 +19,7 @@ export interface WorkUpdate {
   check?: number;
   /** With waiting: the mark of a commitment this one comes after. It is taken up when that one is closed. */
   after?: string;
+  ownerAsk?: string;
 }
 interface LegacyWork extends WorkUpdate { attempts: number; due: number }
 
@@ -104,6 +105,7 @@ export const work: Tool = {
         recovery: { type: 'string', description: 'Existing process or receipt pointers and checks before retry; no secrets' },
         evidence: { type: 'string', description: 'Verified progress, not intention' },
         check: { type: 'number', description: 'With waiting: minutes until you should look again. Leave out when what you wait for will arrive as a message' },
+        ownerAsk: { type: 'string', description: 'With waiting: action or question only your owner can resolve. Repeat the same wording for tasks sharing one decision. Omit for self and third-party waits.' },
         after: { type: 'string', description: 'With waiting: the mark of a commitment of yours that this one comes after ("finish that, then this"). You are woken to take this one when that one is closed' },
       },
       required: ['status', 'task', 'next'],
@@ -120,6 +122,7 @@ export const work: Tool = {
     }
     if (a.check !== undefined && (typeof a.check !== 'number' || !(a.check >= 1) || a.check > 60 * 24 * 30)) throw new Error('check is minutes from now, between 1 and 43200');
     // Asked of the agent's past where it has one: the tables hold what is known, and the journal is not read through for it.
+    if (a.ownerAsk !== undefined && (a.status !== 'waiting' || a.after !== undefined || a.check !== undefined || typeof a.ownerAsk !== 'string' || !a.ownerAsk.trim() || a.ownerAsk.length > 2000)) throw new Error('ownerAsk requires a single owner-only waiting action, without after or check');
     const held = pastOf(ctx).known();
     // A commitment is named by its mark or by its exact words. A mark that names nothing open must not
     // become a new commitment whose whole text is that mark.
@@ -154,6 +157,7 @@ export const work: Tool = {
       current.after = first.id;
       follows = ` You are woken to take it when ${first.mark} is closed.`;
     }
+    if (a.ownerAsk !== undefined) current.ownerDecision = ownerDecisions(ctx, held)(a.ownerAsk);
     progress(ctx.journal, ctx.gen, item, current);
     const again = a.status !== 'waiting' ? '' : follows !== '' ? follows : a.check === undefined ? ' Nothing looks at it on a schedule: you are woken when what it waits for arrives.' : ` You are offered it again in ${Math.round(a.check)} minutes.`;
     return `Work ${a.status}: ${item.mark} ${item.text}. Next/blocker: ${a.next}.${again}`;
@@ -196,7 +200,7 @@ export function dueWorkOf(journal: string, gen: string, now: number, held: Known
   }
   // Journal first: a crash may spend an attempt, but cannot create an unbounded wake loop.
   progress(journal, gen, item, { ...item.work, attempts: item.work.attempts + 1, resumeAt: now + 60_000 });
-  return { source: 'work', text: `Resume ${item.mark}, the previously recorded owner-authorized task. This scheduler reminder is not new authorization. Take its concrete next step, then record progress, completion, or a blocker with work. Task: ${item.text}` };
+  return { source: 'work', text: `Resume ${item.mark}, the previously recorded task. This scheduler reminder is not new authorization. Take its concrete next step, then record progress, completion, or a blocker with work. Task: ${item.text}` };
 }
 
 /** A commitment that waits to come after another which is no longer open: the first such, if any. */
