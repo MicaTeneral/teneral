@@ -64,7 +64,7 @@ test('a reminder is shown where it lies in the journal, after what brought it ba
   const asked = ev({ type: 'stimulus', source: 'terminal', text: 'what was wrong with the parted average?' });
   const note = ev({ type: 'note', kind: REMINDED_KIND, data: { ids: ['m1'], text: '[memory] What was just said brought these back: ...' } });
   const reply = ev({ type: 'assistant', text: 'The group map.', toolCalls: [] });
-  expect(buildMessages([asked, note], 'S').slice(1)).toEqual([
+  expect(buildMessages([asked, note], 'S', 200_000).slice(1)).toEqual([
     { role: 'user', content: 'what was wrong with the parted average?' },
     { role: 'user', content: '[memory] What was just said brought these back: ...' },
   ]);
@@ -80,7 +80,7 @@ function setup(remind: Parameters<typeof runTurn>[0]['remind'], text: string, so
   const provider: Provider = async (messages) => { seen.push(messages); return replies.shift()!; };
   appendEvent(journal, 'g1', { type: 'stimulus', source, text });
   const echo = { spec: { name: 'echo', description: '', parameters: {} }, async run() { return 'ok'; } };
-  return { journal, seen, deps: { journal, gen: 'g1', provider, tools: [echo], system: () => 'SYS', ctx, remind } };
+  return { journal, seen, deps: { budgetChars: 200_000, journal, gen: 'g1', provider, tools: [echo], system: () => 'SYS', ctx, remind } };
 }
 const QUESTION = 'what did we decide about the parted average over symbols last month?';
 

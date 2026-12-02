@@ -114,7 +114,7 @@ test('in a turn, a script is one call of the reply: what its calls returned is i
   const seen: ChatMessage[][] = [];
   const provider: Provider = async (messages) => { seen.push(messages); return replies.shift()!; };
   appendEvent(ctx.journal, 'g1', { type: 'stimulus', source: 'terminal', text: 'how long is it' });
-  expect(await runTurn({ journal: ctx.journal, gen: 'g1', provider, tools: [...tools, scriptTool(tools)], system: () => 'SYS', ctx })).toBe('done');
+  expect(await runTurn({ budgetChars: 200_000, journal: ctx.journal, gen: 'g1', provider, tools: [...tools, scriptTool(tools)], system: () => 'SYS', ctx })).toBe('done');
   // The notes a turn keeps of its requests are beside the point here.
   const events = readEvents(ctx.journal).filter((e) => e.type !== 'note');
   expect(events.map((e) => `${e.type}${(e as { within?: string }).within ? ' in ' + (e as { within?: string }).within : ''}`)).toEqual([
@@ -124,7 +124,7 @@ test('in a turn, a script is one call of the reply: what its calls returned is i
   const second = JSON.stringify(seen[1]);
   expect(second).toContain('returned; it made 1 call\\nlong');
   expect(second).not.toContain('SECRET-OF-THE-FILE');
-  expect(JSON.stringify(buildMessages(events, 'SYS'))).not.toContain('SECRET-OF-THE-FILE');
+  expect(JSON.stringify(buildMessages(events, 'SYS', 200_000))).not.toContain('SECRET-OF-THE-FILE');
   // What nobody is shown counts for nothing, and is no answer to a call of the reply: one call was owed, and one result answers it.
   const read = events[4]!;
   expect(eventChars(read)).toBe(0);

@@ -1,9 +1,9 @@
+import { requestBudget } from './budget';
 import { WORKING_DAYS, WORKING_KIND, countedOf, workingText, type Counted } from './working';
 import { appendEvent, type EventBody, type JournalEvent, type Usage } from './journal';
 import { DONE_KIND, INTENTION_KIND, WORK_KIND, agenda, known, type Intention, type IntentionData, type Known, type WorkState } from './known';
 import { MEMORY_MARK } from './logbook';
 import { requestFrom } from './frame';
-import { DEFAULT_BUDGET } from './memory';
 import type { ChatMessage } from './provider';
 import { EPISODE_KIND } from './remembered';
 import { QUIET_REPLY, ROUND_LIMIT_REPLY, unfinished } from './quiet';
@@ -302,6 +302,7 @@ export function parseLook(reply: string): Looked | { problem: string } {
  * last ready commitment closes; its reflection record is still the cooldown boundary.
  */
 export async function reflect(d: SleepDeps, events: JournalEvent[], now = false): Promise<Slept> {
+  requestBudget(d.budgetChars);
   // With a past to ask, `events` need be only the journal's last event: everything else is asked.
   const asked = d.asked;
   const due = asked === undefined ? reflectionDue(events) : reflectionDueOf(asked.notes([REFLECTION_KIND, EPISODE_KIND]), asked.known(), (last) => {
@@ -312,7 +313,7 @@ export async function reflect(d: SleepDeps, events: JournalEvent[], now = false)
   if (!now && !due) return 'nothing';
   const held = asked === undefined ? known(events) : asked.known();
   const counted = asked === undefined ? initiative(events) : initiativeOf(held, asked.ofType('generation.rolledback'), asked.stands().idle);
-  const budget = (d.budgetChars ?? DEFAULT_BUDGET) - JSON.stringify(d.specs).length;
+  const budget = d.budgetChars - JSON.stringify(d.specs).length;
   const at = Date.parse(events.at(-1)?.ts ?? '') || Date.now();
   // How it works is counted only where there is a past to ask: read through, a journal of months is not read once more for it.
   let working = '';
@@ -692,9 +693,10 @@ const cutShort = (events: JournalEvent[]): boolean => {
  * that it was settled is journaled whatever comes of it. `now` is when a ready step may be taken.
  */
 export async function settle(d: SleepDeps, events: JournalEvent[], now = Date.now()): Promise<Slept> {
+  requestBudget(d.budgetChars);
   // With a past to ask, `events` need be only the end of the journal, from the latest thing said on: what is known is asked, and the request is made by the database.
   const held = d.asked !== undefined ? d.asked.known() : known(events);
-  const budget = (d.budgetChars ?? DEFAULT_BUDGET) - JSON.stringify(d.specs).length;
+  const budget = d.budgetChars - JSON.stringify(d.specs).length;
   let shown: number | null | undefined;
   let messages: ChatMessage[] = requestFrom(d.asked, events, d.system(), budget, undefined, { ask: settleQuestion(cutShort(events)), ...(d.tailChars === undefined ? {} : { tailChars: d.tailChars }), shownFrom: (from) => { shown = from; } });
   if (shown === null) {

@@ -7,7 +7,7 @@ import type { JournalEvent } from '../brain/journal';
 import { initiative, initiativeText } from '../brain/agenda';
 import { agenda, known } from '../brain/known';
 import { PIN_SHARE, pinnedAmong } from '../brain/logbook';
-import { DEFAULT_BUDGET } from '../brain/memory';
+import { configuredBudget } from '../body/adaptive-budget';
 import { standing, type Word } from '../brain/owned';
 import { remembered, type Memory, type Merge } from '../brain/remembered';
 import { memoryLine } from './usage';
@@ -83,7 +83,7 @@ function episodeOf(mark: string, events: JournalEvent[]): { first: string; title
  * What the owner's `/memory <arg>` means, against the journal as it is now. A word is given only
  * for something that can be done: what cannot is refused here, with the reason, and never sent.
  */
-export function memoryCommand(journaled: JournalEvent[], arg: string, now: number, budgetChars = DEFAULT_BUDGET): Answer {
+export function memoryCommand(journaled: JournalEvent[], arg: string, now: number, env: Record<string, string | undefined> = {}): Answer {
   const events = standing(journaled);
   const [verb = '', ...rest] = arg.trim().split(/\s+/).filter((part) => part !== '');
   const mark = rest[0] ?? '';
@@ -110,7 +110,9 @@ export function memoryCommand(journaled: JournalEvent[], arg: string, now: numbe
       // Checked here, so that a pin is refused when it is made and not broken later without a word: what is pinned has a share of the room, and no more.
       const kept = cut.filter((e) => e.why === 'kept');
       const already = [...pinnedAmong(events, kept)].reduce((sum, i) => sum + (kept[i]!.first === target!.first ? 0 : kept[i]!.chars), 0);
-      const room = Math.floor(budgetChars * PIN_SHARE);
+      let room: number;
+      try { room = Math.floor(configuredBudget(journaled, env).budgetChars * PIN_SHARE); }
+      catch (err) { return { lines: [`Not pinned: ${err instanceof Error ? err.message : String(err)}`] }; }
       if (already + target.chars > room) {
         return { lines: [`Not pinned: ${what} is ${target.chars} characters, and with what is pinned already (${already}) that is more than the ${room} that pinned stretches may take. Unpin something first.`] };
       }

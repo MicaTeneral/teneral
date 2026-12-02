@@ -38,7 +38,7 @@ const FRESH = `# Written by ./one setup. Run it again to change the provider.
 `;
 const OTHER_SETTINGS = `# Minutes between clock stimuli. 0 turns the clock off.
 TENERAL_HEARTBEAT_MINUTES=30
-# Characters of context sent per request. Unset, or not a positive number: 250000.
+# Maximum characters per request (positive integer). Required for unknown model windows; otherwise caps the adaptive budget.
 # TENERAL_CONTEXT_CHARS=250000
 # Characters of the conversation shown word for word; what is older is shown as the memories the agent formed of it.
 # Every character is read again at each step, so this is what a step costs. Unset, or not a positive number: a quarter of

@@ -1,3 +1,4 @@
+import { requestBudget } from './budget';
 import { acceptanceNotes } from './acceptance';
 import { RESULT_END, RESULT_HEAD, RESULT_WHOLE, eventChars, shownChars } from './episodes';
 import type { JournalEvent } from './journal';
@@ -20,9 +21,6 @@ export { stemNote };
 // refuses would fail every request from then on, and no rollback can fix that: the fault would be
 // in the journal, not the code. So nothing here trusts the journal's shape. Whatever an older or
 // buggy generation wrote, buildMessages must give a request a provider accepts.
-
-/** Characters for one request at most: system prompt, tool specs and messages together. How much of it is used is in brain/logbook.ts. */
-export const DEFAULT_BUDGET = 250_000;
 
 const INTERRUPTED =
   '[interrupted] The process stopped while this tool was running. It may have partly run. Check the current state before repeating it.';
@@ -317,7 +315,8 @@ function shortenResults(messages: ChatMessage[], ids: Map<ChatMessage, string>, 
  * `budgetChars` (which the system prompt counts against). With `sight`, the images the owner sent
  * and the ones `look` returned go with their messages; see `takeMarkers` and `fillSlots`.
  */
-export function buildMessages(journaled: JournalEvent[], system: string, budgetChars = DEFAULT_BUDGET, sight?: Sight, view: View = {}): ChatMessage[] {
+export function buildMessages(journaled: JournalEvent[], system: string, budgetChars: number, sight?: Sight, view: View = {}): ChatMessage[] {
+  requestBudget(budgetChars);
   return assemble(frameOf(journaled), system, budgetChars, sight, view);
 }
 
@@ -380,7 +379,8 @@ export function narrow(whole: Frame, room: number, chosen: Sizes = {}, sees = fa
 }
 
 /** The request for a frame: see `buildMessages`. */
-export function assemble(frame: Frame, system: string, budgetChars = DEFAULT_BUDGET, sight?: Sight, view: View = {}): ChatMessage[] {
+export function assemble(frame: Frame, system: string, budgetChars: number, sight?: Sight, view: View = {}): ChatMessage[] {
+  requestBudget(budgetChars);
   const { ask } = view;
   const { events, accepted } = frame;
   const last = events.at(-1);

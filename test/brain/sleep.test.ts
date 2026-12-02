@@ -36,7 +36,7 @@ function setup(events: JournalEvent[], replies: (Reply | Error)[]) {
     if (next instanceof Error) throw next;
     return next;
   };
-  return { journal, seen, deps: { journal, gen: 'g2', provider, specs: [], system: () => 'SYS' } };
+  return { journal, seen, deps: { budgetChars: 200_000, journal, gen: 'g2', provider, specs: [], system: () => 'SYS' } };
 }
 
 const MEMORY = 'Title: Setting up the mail\nOutcome: done\n\nMy owner asked me to set up the mail and said "use the work address". I did, and it works.';
@@ -198,7 +198,7 @@ test('something that arrives while the model is asked wakes the agent: nothing i
     stop.abort();
     return answer(MEMORY);
   };
-  expect(await sleep({ journal, gen: 'g2', provider, specs: [], system: () => 'SYS', signal: stop.signal })).toBe('woken');
+  expect(await sleep({ budgetChars: 200_000, journal, gen: 'g2', provider, specs: [], system: () => 'SYS', signal: stop.signal })).toBe('woken');
   expect(readEvents(journal)).toHaveLength(4);
 });
 

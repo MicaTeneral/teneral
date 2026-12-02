@@ -24,7 +24,7 @@ function setup(replies: Reply[], tools: Tool[] = []) {
     return next;
   };
   appendEvent(journal, 'g1', { type: 'stimulus', source: 'terminal', text: 'go' });
-  return { journal, ctx, seen, deps: { journal, gen: 'g1', provider, tools, system: () => 'SYS', ctx } };
+  return { journal, ctx, seen, deps: { budgetChars: 200_000, journal, gen: 'g1', provider, tools, system: () => 'SYS', ctx } };
 }
 
 const echo: Tool = {
@@ -356,7 +356,7 @@ test('a successful adaptive-budget request journals provider timing without chan
     options?.onTiming?.({ durationMs: 123, firstByteMs: 45 });
     return { text: 'timed', toolCalls: [], usage: { input: 10, output: 2, cached: 5 } };
   };
-  const budget = decideBudget([], null, undefined, 10_000);
+  const budget = decideBudget([], null, 10_000);
   expect(await runTurn({ ...s.deps, provider, budget })).toBe('done');
   const note = readEvents(s.journal).find((e) => e.type === 'note' && e.kind === 'budget.sent.v1');
   expect(note).toMatchObject({ data: { durationMs: 123, firstByteMs: 45, input: 10, cached: 5 } });
@@ -462,7 +462,7 @@ function withImage(provider: Provider) {
   writeFileSync(join(root, path), PNG_BYTES);
   appendEvent(journal, 'g1', { type: 'stimulus', source: 'terminal', text: `what is this?\n[image: ${path}]` });
   const ctx: ToolContext = { workspace: '/tmp', journal, gen: 'g1', mutationCommit: null, id: 'me', inbox: '/tmp/unused-inbox', peers: '/tmp/unused-peers.json', soul: '/tmp' };
-  return { journal, path, deps: { journal, gen: 'g1', provider, tools: [echo], system: () => 'SYS', ctx, sight: { load: imageStore(root) } } };
+  return { journal, path, deps: { budgetChars: 200_000, journal, gen: 'g1', provider, tools: [echo], system: () => 'SYS', ctx, sight: { load: imageStore(root) } } };
 }
 
 test('the owner\'s image goes out with the message, read from the store beside the journal', async () => {
@@ -850,7 +850,7 @@ test('a turn says it is being written for from its first moment to its last, als
   const journal = join(mkdtempSync(join(tmpdir(), 'teneral-typing-')), 'journal.jsonl');
   appendEvent(journal, 'g', { type: 'stimulus', source: 'agent:zulip', text: 'Zulip private 9' });
   const seen: string[] = [];
-  const base = { journal, gen: 'g', tools: [], system: () => 'SYS', ctx: { journal, gen: 'g', mutationCommit: null } as never,
+  const base = { budgetChars: 200_000, journal, gen: 'g', tools: [], system: () => 'SYS', ctx: { journal, gen: 'g', mutationCommit: null } as never,
     onTyping: (s?: { source: string }) => (on: boolean) => { seen.push(`${s?.source} ${on}`); } };
   await runTurn({ ...base, provider: async () => { seen.push('asked'); return { text: 'Here.', toolCalls: [] }; } });
   expect(seen).toEqual(['agent:zulip true', 'asked', 'agent:zulip false']);
@@ -909,7 +909,7 @@ test('a reply cut off twice inside a tool call is closed with a word, and no tur
   expect(needsTurn(events)).toBe(false);
   // What is shown of it afterwards: the words, and no call that never ran, made up or otherwise.
   appendEvent(s.journal, 'g1', { type: 'stimulus', source: 'terminal', text: 'and then?' });
-  const later = buildMessages(readEvents(s.journal), 'SYS');
+  const later = buildMessages(readEvents(s.journal), 'SYS', 200_000);
   expect(later.some((m) => m.tool_calls !== undefined || m.role === 'tool')).toBe(false);
   expect(later.at(-1)).toEqual({ role: 'user', content: 'and then?' });
   expect(later.at(-2)!.content).toContain(CUT_CALL_REPLY);
@@ -950,18 +950,18 @@ test('a refusal for length is a measurement only once the half was taken', async
   const taken = setup([]);
   let asked = 0;
   const once: Provider = async () => { if (++asked === 1) throw tooLong; return { text: 'done', toolCalls: [] }; };
-  expect(await runTurn({ ...taken.deps, provider: once, budget: decideBudget([], null, undefined, 10_000) })).toBe('done');
+  expect(await runTurn({ ...taken.deps, provider: once, budget: decideBudget([], null, 10_000) })).toBe('done');
   expect(refusals(taken.journal)).toHaveLength(1);
   // Refused at both sizes: it was not the size, and the next start's budget is not made smaller for it.
   const both = setup([]);
-  await expect(runTurn({ ...both.deps, provider: async () => { throw tooLong; }, budget: decideBudget([], null, undefined, 10_000) })).rejects.toBe(tooLong);
+  await expect(runTurn({ ...both.deps, provider: async () => { throw tooLong; }, budget: decideBudget([], null, 10_000) })).rejects.toBe(tooLong);
   expect(refusals(both.journal)).toHaveLength(0);
   // A 400 about something else that happens to say "tokens" or "length" is not tried again at half at all.
   for (const body of ['{"error":{"message":"Unsupported parameter: \'max_output_tokens\'"}}', '{"error":{"message":"Invalid \'tools[3].name\': string too long. Expected a string with maximum length 64"}}']) {
     const other = setup([]);
     let calls = 0;
     const err = new ProviderError('refused', 400, body);
-    await expect(runTurn({ ...other.deps, provider: async () => { calls += 1; throw err; }, budget: decideBudget([], null, undefined, 10_000) })).rejects.toBe(err);
+    await expect(runTurn({ ...other.deps, provider: async () => { calls += 1; throw err; }, budget: decideBudget([], null, 10_000) })).rejects.toBe(err);
     expect(calls).toBe(1);
     expect(refusals(other.journal)).toHaveLength(0);
   }

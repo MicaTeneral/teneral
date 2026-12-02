@@ -1,5 +1,5 @@
 import { watchJournal } from "./acceptance";
-import { REFUSED_KIND, SENT_KIND, decideBudget, shares } from './adaptive-budget';
+import { REFUSED_KIND, SENT_KIND, configuredBudget, shares } from './adaptive-budget';
 import { github, githubRepository, watchedRepositories, githubNotificationPoller, GITHUB_CURSOR_KIND, GITHUB_NOTIFICATION_CURSOR_KIND, type GithubCursor, type GithubNotificationCursor, GITHUB_READS, GITHUB_NOTIFICATION_READS } from './github';
 import { rayboard, rayboardCa, rayboardOwnerId, rayboardToken, RAYBOARD_READS } from './rayboard';
 import { workspace as workspaceSensor, WORKSPACE_CURSOR_KIND, type WorkspaceCursor, WORKSPACE_READS } from './workspace';
@@ -22,10 +22,9 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { appendEvent, readEvents, readEventsFrom, type JournalEvent } from '../brain/journal';
 import { PAIRED_SOURCE } from '../brain/owners';
-import { contextWindow } from '../brain/providers';
 import { frameFrom, turnOwed } from '../brain/frame';
 import { swapped } from '../brain/logbook';
-import { DEFAULT_BUDGET, assemble, needsTurn } from '../brain/memory';
+import { assemble, needsTurn } from '../brain/memory';
 import { DEFAULT_IMAGES, imageRoute, imageStore, keepImage, rootOf } from './images';
 import { runTurn, mayStayQuiet } from '../brain/loop';
 import { ProviderError, connect, type Provider } from '../brain/provider';
@@ -120,17 +119,18 @@ const ownSet = Number(process.env.TENERAL_OWN_TOKENS_DAY);
 const ownTokensDay = ownSet > 0 ? Math.floor(ownSet) : null;
 // Hours between reports to the owner of what was done on the agent's own. Unset: 24; not positive: none.
 const reportHours = process.env.TENERAL_REPORT_HOURS === undefined ? 24 : Number(process.env.TENERAL_REPORT_HOURS) > 0 ? Number(process.env.TENERAL_REPORT_HOURS) : 0;
-// Characters per request. Set and positive, it is a ceiling on what the budget chooser may pick,
-// never a floor: body/adaptive-budget.ts measures the provider's own feedback and decides the rest.
-const contextChars = Number(process.env.TENERAL_CONTEXT_CHARS);
-const budgetCeiling = contextChars > 0 ? Math.floor(contextChars) : undefined;
-const budgetChars = contextChars > 0 ? Math.floor(contextChars) : undefined;
 // Characters of the conversation shown as it happened. Not a positive number, or not set: the default in brain/logbook.ts.
 const tailSet = Number(process.env.TENERAL_TAIL_CHARS);
 // Characters the memories of older episodes may take. As above.
 const logbookSet = Number(process.env.TENERAL_LOGBOOK_CHARS);
 // The budget for this run, chosen from the journal's measurements against the window the provider table gives this model.
-const budgetChoice = decideBudget(noted(SENT_KIND, REFUSED_KIND), contextWindow(process.env.TENERAL_PROVIDER ?? '', process.env.TENERAL_MODEL ?? ''), budgetCeiling, budgetChars ?? DEFAULT_BUDGET);
+// Older stems smoke the candidate before its own gate code runs. Their isolated stub has
+// no model window; size that fixture explicitly, never an unknown production endpoint.
+const smokeStub = journal === join(workspace, '.smoke', 'memory', 'journal.jsonl')
+  && process.env.TENERAL_MODEL === 'smoke' && process.env.TENERAL_API_KEY === 'smoke'
+  && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(process.env.TENERAL_BASE_URL ?? '');
+const budgetChoice = configuredBudget(noted(SENT_KIND, REFUSED_KIND), smokeStub && process.env.TENERAL_CONTEXT_CHARS === undefined
+  ? { ...process.env, TENERAL_CONTEXT_CHARS: '100000' } : process.env);
 // How much of the past a request shows: the owner's word where it is given, else a share of that budget (body/adaptive-budget.ts).
 const tailChars = tailSet > 0 ? Math.floor(tailSet) : shares(budgetChoice.budgetChars).tailChars;
 const logbookChars = logbookSet > 0 ? Math.floor(logbookSet) : shares(budgetChoice.budgetChars).logbookChars;
@@ -572,7 +572,7 @@ async function turn(): Promise<{ error: unknown } | null> {
   current = new AbortController();
   try {
     const outcome = await runTurn({
-      journal, gen, provider, tools: allTools, ctx, budgetChars, tailChars, logbookChars, sight,
+      journal, gen, provider, tools: allTools, ctx, tailChars, logbookChars, sight,
       // Older memories the thing just said brings back: the search `recall` makes, asked once before the turn's first request. One a later memory made outdated is left out.
       // The latest reminders are asked of the past: the turn hands over only the end of the journal it holds.
       // A skill the agent keeps that fits what was said: offered by a line, opened by the agent if it judges that it fits.

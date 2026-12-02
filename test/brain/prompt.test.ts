@@ -196,12 +196,12 @@ test('it says that the owner can send images, where they are kept, and that a ma
   const shown = buildMessages([
     ...[1, 2, 3, 4, 5].map((n) => ({ v: 1, id: `i${n}`, ts: 't', gen: 'g', type: 'stimulus' as const, source: 'terminal', text: `p\n[image: memory/images/${String(n).repeat(64)}.png]` })),
     { v: 1, id: 'i6', ts: 't', gen: 'g', type: 'stimulus' as const, source: 'terminal', text: `p\n[image: memory/images/${'6'.repeat(64)}.gif]` },
-  ], 'S', undefined, { load: (path) => (path.endsWith('.gif') ? 'the file is missing' : { name: 'n.png', mime: 'image/png', data: 'AAAA' }) });
+  ], 'S', 200_000, { load: (path) => (path.endsWith('.gif') ? 'the file is missing' : { name: 'n.png', mime: 'image/png', data: 'AAAA' }) });
   expect(shown[1]!.content).toBe(`p\n[an image shown earlier: ${'1'.repeat(64)}.png]`);
   expect(flat).toContain('`[an image shown earlier: <name>]`');
   expect(shown.at(-1)!.content).toBe('p\n[image not available: the file is missing]');
   expect(flat).toContain('`[image not available: <why>]`');
-  const refused = buildMessages([{ v: 1, id: 'r', ts: 't', gen: 'g', type: 'stimulus', source: 'terminal', text: `p\n[image: memory/images/${'1'.repeat(64)}.png]` }], 'S', undefined, { load: () => 'never asked', refused: true });
+  const refused = buildMessages([{ v: 1, id: 'r', ts: 't', gen: 'g', type: 'stimulus', source: 'terminal', text: `p\n[image: memory/images/${'1'.repeat(64)}.png]` }], 'S', 200_000, { load: () => 'never asked', refused: true });
   expect(refused[1]!.content).toStartWith('p\n[image not shown: ');
   expect(flat).toContain('`[image not shown: ...]`');
 });
@@ -252,7 +252,7 @@ test('it says what a note is and the rule it exists for', () => {
   expect(noteProblem('memory.fact_v2-x', { any: ['json'] })).toBeNull();
   // The seed body does what the prompt says of it.
   const note = { type: 'note', kind: 'k', data: 'not for the model', v: 1, id: 'n', ts: '2026-11-11T00:00:00.000Z', gen: 'g' } as const;
-  expect(JSON.stringify(buildMessages([note], 'S'))).not.toContain('not for the model');
+  expect(JSON.stringify(buildMessages([note], 'S', 200_000))).not.toContain('not for the model');
 });
 
 test('it says that everything outside the body is its own to change, and that such a change waits for the owner\'s approval', () => {
