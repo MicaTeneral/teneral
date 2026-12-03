@@ -1,3 +1,4 @@
+import { providerFor } from '../brain/providers';
 import { watchJournal } from "./acceptance";
 import { REFUSED_KIND, SENT_KIND, configuredBudget, shares } from './adaptive-budget';
 import { github, githubRepository, watchedRepositories, githubNotificationPoller, GITHUB_CURSOR_KIND, GITHUB_NOTIFICATION_CURSOR_KIND, type GithubCursor, type GithubNotificationCursor, GITHUB_READS, GITHUB_NOTIFICATION_READS } from './github';
@@ -110,6 +111,7 @@ try {
   say(err instanceof Error ? err.message : String(err));
   process.exit(1);
 }
+const formationWriter = { provider: providerFor(process.env.TENERAL_PROVIDER).id, model: env('TENERAL_MODEL') };
 const heartbeatMinutes = Number(process.env.TENERAL_HEARTBEAT_MINUTES ?? '30');
 // Minutes of the owner's silence after which the agent is at rest, and does what is its own: memories, looking ahead, ticks. Not a number of 0 or more, or not set: the default in heart/coordinator.ts. 0: always.
 const restSet = Number(process.env.TENERAL_REST_MINUTES ?? '');
@@ -658,6 +660,7 @@ async function rest(): Promise<boolean> {
     if (Date.now() < restNotBefore) return false;
     const stop = new AbortController();
     const done = sleep({
+      writer: formationWriter,
       skills: () => keptSkills(ctx),
       journal, gen, specs: TOOLS.map((t) => t.spec), budgetChars: budgetChoice.budgetChars, tailChars, logbookChars,
       // While a turn runs, the pulse file says what the turn is doing, not this.

@@ -1,7 +1,8 @@
 import { requestBudget } from './budget';
 import { WORKING_DAYS, WORKING_KIND, countedOf, workingText, type Counted } from './working';
 import { appendEvent, type EventBody, type JournalEvent, type Usage } from './journal';
-import { DONE_KIND, INTENTION_KIND, WORK_KIND, affected, agenda, known, type Intention, type IntentionData, type Known, type WorkState } from './known';
+import { DONE_KIND, INTENTION_KIND, WORK_KIND, affected, agenda, known, knownText, type Intention, type IntentionData, type Known, type WorkState } from './known';
+import { DECISION_KIND, formationAnswer, formationQuestion, type Evidence } from './formation';
 import { MEMORY_MARK } from './logbook';
 import { requestFrom } from './frame';
 import type { ChatMessage } from './provider';
@@ -315,7 +316,7 @@ export function parseLook(reply: string): Looked | { problem: string } {
  * a model that will not answer in form is not asked again and again. `now` is used once when the
  * last ready commitment closes; its reflection record is still the cooldown boundary.
  */
-export async function reflect(d: SleepDeps, events: JournalEvent[], now = false): Promise<Slept> {
+export async function reflect(d: SleepDeps, events: JournalEvent[], now = false, formation?: { skipped: boolean; evidence?: Evidence }): Promise<Slept> {
   requestBudget(d.budgetChars);
   // With a past to ask, `events` need be only the journal's last event: everything else is asked.
   const asked = d.asked;
@@ -344,7 +345,23 @@ export async function reflect(d: SleepDeps, events: JournalEvent[], now = false)
   // Whether this look turns to the agent itself: timed by when it last did, which the journal says.
   let turned: Turned = { review: false, outward: false };
   try { turned = turnsDue(asked === undefined ? events : asked.notes([SELF_KIND]), at); } catch { /* it is asked another day */ }
-  let messages: ChatMessage[] = requestFrom(d.asked, events, d.system(), budget, undefined, { ask: reflectQuestion(held, initiativeText(counted), at, working, turned), ...(d.tailChars === undefined ? {} : { tailChars: d.tailChars }) });
+  let evidence = formation?.skipped ? formation.evidence : undefined;
+  const question = reflectQuestion(held, initiativeText(counted), at, working, turned);
+  // The ordinary frame can contain the very dialogue (or component memories) the writer refused.
+  // When anything is skipped, send the agenda and measured metadata, not that frame.
+  const system = d.system();
+  let messages: ChatMessage[];
+  if (formation?.skipped) {
+    const room = budget - system.length;
+    const extra = evidence && formationQuestion(evidence);
+    const ask = extra && question.length + 2 + extra.length <= room ? question + '\n\n' + extra : question;
+    if (ask === question) evidence = undefined; // Never acknowledge evidence that did not fit.
+    const heldText = knownText(held, new Date(at).toISOString().slice(0, 10), MEMORY_MARK);
+    messages = [{ role: 'system', content: system.toWellFormed() }, { role: 'user',
+      content: heldText && heldText.length + ask.length + 2 <= room ? heldText + '\n\n' + ask : ask }];
+  } else {
+    messages = requestFrom(d.asked, events, system, budget, undefined, { ask: question, ...(d.tailChars === undefined ? {} : { tailChars: d.tailChars }) });
+  }
   let usage: Usage | undefined;
   for (let attempt = 1; attempt <= 2; attempt++) {
     let reply;
@@ -356,8 +373,10 @@ export async function reflect(d: SleepDeps, events: JournalEvent[], now = false)
     }
     if (d.signal?.aborted) return 'woken';
     usage = reply.usage;
-    const looked = unfinished(reply) ?? (reply.toolCalls.length > 0 ? { problem: 'a tool was called' } : parseLook(reply.text));
+    const answer = evidence && formationAnswer(reply.text);
+    const looked = unfinished(reply) ?? (reply.toolCalls.length > 0 ? { problem: 'a tool was called' } : parseLook(answer ? answer.rest || 'Nothing' : reply.text));
     if (!('problem' in looked)) {
+      if (answer && evidence) put(d, { type: 'note', kind: DECISION_KIND, data: { ...evidence, decision: answer.decision, reason: answer.reason } });
       // Everything set down is kept; only what it already holds, word for word, is not set down twice.
       const said = new Set(held.intentions.map((i) => i.text));
       const fresh = (text: string): boolean => !said.has(text) && said.add(text) !== undefined;

@@ -1,4 +1,6 @@
 import { requestBudget } from './budget';
+import { policyRefusal, refusedFor, DECISION_KIND, type Blocked, REFUSAL_KIND, type Writer } from './formation';
+import { WITHDRAW_KIND as refusalWithdrawal } from './owned';
 import { readEvents, type EventBody, type JournalEvent, type Usage } from './journal';
 import { frameAsOf, knownAsOf, notesAsOf } from './frame';
 import { assemble, buildMessages } from './memory';
@@ -70,6 +72,7 @@ const TITLE_CHARS = 120;
 export const QUIET = { title: 'A quiet stretch', text: 'Nothing happened that is worth remembering.' };
 
 export interface SleepDeps {
+  writer?: Writer;
   journal: string;
   gen: string;
   provider: Provider;
@@ -123,7 +126,9 @@ export function waiting(events: JournalEvent[]): Episode[] {
 /** The same from the episodes and what is remembered, wherever they are read. */
 export function waitingOf<T extends Episode>(cut: T[], { memories, quarantined }: Pick<Remembered, 'memories' | 'quarantined'>): T[] {
   // Also a stretch that was remembered once and whose memory the owner withdrew: it is the stretch it was, and has none.
-  return cut.filter((e) => e.closed && (e.why !== 'kept' || (!memories.has(e.first) && !quarantined.has(e.first))));
+  // After an earlier skip, a formed span need not belong to the contiguous kept prefix.
+  return cut.filter((e) => e.closed && (e.why === 'kept' ? !memories.has(e.first) && !quarantined.has(e.first)
+    : memories.get(e.first)?.to !== e.last && quarantined.get(e.first)?.to !== e.last));
 }
 
 /** How the agent's memory stands, for its owner to see: what is still to be remembered and what could not be. */
@@ -426,7 +431,8 @@ export function asOfEvents(events: JournalEvent[], episode: Pick<Episode, 'from'
  */
 interface Read {
   /** The oldest episode that is over and has neither a memory nor a record of there being none. */
-  waiting(): Episode | undefined;
+  waiting(): Episode[];
+  refusals(): JournalEvent[];
   /** The events from the first of `first` to the last of `last`, as the conversation stands. */
   stretch(first: Episode, last: Episode): JournalEvent[];
   /** The notes of the memory as of the end of `episode`, with the later ones about what came before it: what `nearest` reads. */
@@ -447,9 +453,11 @@ interface Read {
 
 const proposedIn = (events: JournalEvent[]): Set<string> => new Set(events.flatMap((e) => (e.type === 'note' && e.kind === PROCEDURE_KIND ? [`${String((e.data as { op?: unknown }).op)} ${String((e.data as { id?: unknown }).id)}`] : [])));
 
-function fromJournal(events: JournalEvent[]): Read {
+function fromJournal(raw: JournalEvent[]): Read {
+  const events = standing(raw);
   return {
-    waiting: () => waiting(events)[0],
+    waiting: () => waiting(events),
+    refusals: () => standing(raw, e => e.type === 'note' && (e.kind === REFUSAL_KIND || e.kind === DECISION_KIND)),
     stretch: (first, last) => events.slice(first.from, last.to),
     notesAsOf: (episode) => asOfEvents(events, episode),
     asOf: (episode) => asOfEvents(events, episode),
@@ -468,7 +476,8 @@ function fromJournal(events: JournalEvent[]): Read {
 function fromPast(past: Past): Read {
   type Seqs = Episode & { fromSeq: number; toSeq: number };
   return {
-    waiting: () => waitingOf(past.episodes(), past.remembered())[0],
+    waiting: () => waitingOf(past.episodes(), past.remembered()),
+    refusals: () => [...past.notesAt([REFUSAL_KIND, DECISION_KIND], true).map(x => x.event), ...past.notes([refusalWithdrawal])],
     stretch: (first, last) => past.standingFrom((first as Seqs).fromSeq, (last as Seqs).toSeq),
     notesAsOf(episode) {
       const { then, earlier } = notesAsOf(past, episode as Seqs);
@@ -526,12 +535,13 @@ export const DID_NOT_FIT = 'the stretch did not fit a request from its beginning
  */
 export async function sleep(d: SleepDeps): Promise<Slept> {
   requestBudget(d.budgetChars);
-  const read = d.asked?.by === 'store' ? fromPast(d.asked) : fromJournal(standing(readEvents(d.journal)));
-  const episode = read.waiting();
+  const read = d.asked?.by === 'store' ? fromPast(d.asked) : fromJournal(readEvents(d.journal));
+  const { blocked, look } = refusedFor(read.refusals(), d.writer);
+  const episode = read.waiting().find(e => !blocked(e.first, e.last, 1));
   if (episode === undefined) {
     // Everything is remembered: first the memories are kept to their size, then, now and then, the agent looks ahead.
-    const merged = await merge(d, read);
-    return merged === 'nothing' ? reflect(d, read.last()) : merged;
+    const merged = await merge(d, read, blocked);
+    return merged === 'nothing' ? reflect(d, read.last(), false, look()) : merged;
   }
   const lived = read.stretch(episode, episode);
   if (thin(lived)) {
@@ -578,6 +588,7 @@ export async function sleep(d: SleepDeps): Promise<Slept> {
       reply = await d.provider(messages, d.specs, d.signal && { signal: d.signal });
     } catch (err) {
       if (d.signal?.aborted) return 'woken';
+      if (d.writer && policyRefusal(err)) put(d, {type:"note", kind:REFUSAL_KIND, data:{...d.writer, from:episode.first, to:episode.last, level:1}});
       if (halved || !saysTooLong(err)) throw err;
       // Characters are only an estimate of tokens: once more with half, as a turn does.
       halved = true;
@@ -718,7 +729,7 @@ interface Crowded {
   all: ReturnType<typeof remembered>;
 }
 
-function crowded(read: Read, cap: number): Crowded | null {
+function crowded(read: Read, cap: number, blocked: Blocked): Crowded | null {
   const { all, kept, pinned } = read.remembered();
   // A pinned stretch counts as itself here, whatever room it has in a request: it is never made into anything wider.
   const shown = entries(kept, kept.length, all, { held: pinned, verbatim: () => [], room: Infinity });
@@ -730,6 +741,7 @@ function crowded(read: Read, cap: number): Crowded | null {
       const [from, to] = [kept[run[0]!.from]!, kept[run.at(-1)!.to]!];
       // Never the same stretch twice: were a wider memory written and then not shown, asking again would never end.
       if (all.merges.some((m) => m.from === from.first && m.to === to.last)) return null;
+      if (blocked(from.first, to.last, run[0]!.level + 1)) { i += MERGE_COUNT - 1; continue; }
       return { run, kept, all };
     }
   }
@@ -788,8 +800,8 @@ function mergeQuestion(lived: boolean, parts: number, start: string, end: string
  * without a model, as a list of what its parts were called, so that a model that will not answer
  * cannot leave the logbook growing for ever.
  */
-async function merge(d: SleepDeps, read: Read): Promise<Slept> {
-  const found = crowded(read, d.logbookChars ?? DEFAULT_LOGBOOK_CHARS);
+async function merge(d: SleepDeps, read: Read, blocked: Blocked): Promise<Slept> {
+  const found = crowded(read, d.logbookChars ?? DEFAULT_LOGBOOK_CHARS, blocked);
   if (found === null) return 'nothing';
   const { run, kept, all } = found;
   const [first, last] = [kept[run[0]!.from]!, kept[run.at(-1)!.to]!];
@@ -842,6 +854,7 @@ async function merge(d: SleepDeps, read: Read): Promise<Slept> {
       reply = await d.provider(messages, d.specs, d.signal && { signal: d.signal });
     } catch (err) {
       if (d.signal?.aborted) return 'woken';
+      if (d.writer && policyRefusal(err)) put(d, {type:'note', kind:REFUSAL_KIND, data:{...d.writer, from:span.from, to:span.to, level}});
       throw err;
     }
     if (d.signal?.aborted) return 'woken';

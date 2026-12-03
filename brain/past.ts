@@ -62,7 +62,7 @@ export interface Past {
   /** What was said from these sources and the notes of these kinds, together, in order: what a sensor reads to know where it was. Read once for as long as the journal has not grown. */
   picked(sources: readonly string[], kinds: readonly string[]): JournalEvent[];
   /** The same, each with its number (the place of its line, when the journal is read through). */
-  notesAt(kinds: readonly string[]): { event: JournalEvent; seq: number }[];
+  notesAt(kinds: readonly string[], excludeTakenBack?: boolean): { event: JournalEvent; seq: number }[];
   /**
    * What the agent knows and means to do now: the facts that hold, the intentions that are open, and the ones that were closed (brain/known.ts).
    * Of everything the journal holds: what was put to the owner in a conversation taken back was put all the same.
@@ -344,7 +344,10 @@ export function journalPast(journal: string): Past {
     notes: (kinds) => lines.all().flatMap((line) => (line.event.type === 'note' && kinds.includes(line.event.kind) ? [line.event] : [])),
     stimuli: (sources) => lines.all().flatMap((line) => (line.event.type === 'stimulus' && sources.includes(line.event.source) ? [line.event] : [])),
     picked: (sources, kinds) => lines.all().flatMap((line) => ((line.event.type === 'stimulus' ? sources.includes(line.event.source) : line.event.type === 'note' && kinds.includes(line.event.kind)) ? [line.event] : [])),
-    notesAt: (kinds) => lines.all().flatMap((line, seq) => (line.event.type === 'note' && kinds.includes(line.event.kind) ? [{ event: line.event, seq }] : [])),
+    notesAt: (kinds, excludeTakenBack) => {
+      const all = lines.all();
+      const visible = excludeTakenBack ? new Set(standing(all.map(l => l.event), () => true)) : null;
+      return all.flatMap((line, seq) => (line.event.type === 'note' && kinds.includes(line.event.kind) && (!visible || visible.has(line.event)) ? [{ event: line.event, seq }] : [])); },
     since(id) {
       const now = lines();
       if (tied?.seen !== now.length) tied = { seen: now.length, ties: tiesOf(links(now.map((line) => line.event))) };
@@ -601,9 +604,9 @@ export function storePast(journal: string, ray: Ray, store: Store, owned: boolea
       notesRead.set(key, { count: store.count(), events });
       return events;
     },
-    notesAt(kinds) {
+    notesAt(kinds, excludeTakenBack) {
       store.sync();
-      return store.notedAt(kinds);
+      return store.notedAt(kinds, excludeTakenBack);
     },
     since(id) {
       store.sync();
@@ -909,7 +912,7 @@ export function guarded(first: Serving | null, serve: () => Promise<Serving>, jo
     counts: () => through((past) => past.counts()),
     latest: (type, source) => through((past) => past.latest(type, source)),
     notes: (kinds) => through((past) => past.notes(kinds)),
-    notesAt: (kinds) => through((past) => past.notesAt(kinds)),
+    notesAt: (kinds, excludeTakenBack) => through((past) => past.notesAt(kinds, excludeTakenBack)),
     stimuli: (sources) => through((past) => past.stimuli(sources)),
     picked: (sources, kinds) => through((past) => past.picked(sources, kinds)),
     asked: () => through((past) => past.asked()),
