@@ -102,3 +102,17 @@ test('a container started again with the variables it was made with begins with 
   expect(later.take()).toMatchObject({ TENERAL_MODEL: 'b' });
   expect(kept.TENERAL_MODEL).toBe('b');
 });
+
+test('an invalid daily cap stops startup before supervision and tells the owner how to fix it', () => {
+  const dir = root();
+  try {
+    for (const args of [[], ['--check']]) {
+      const p = Bun.spawnSync([process.execPath, join(import.meta.dir, '../../stem/main.ts'), ...args], { cwd: dir,
+        env: { TENERAL_ROOT: dir, TENERAL_OWN_TOKENS_DAY: 'private-invalid-value' } });
+      expect(p.exitCode).toBe(1);
+      expect(p.stderr.toString()).toContain('TENERAL_OWN_TOKENS_DAY must be');
+      expect(p.stderr.toString()).toContain('unset it for no cap');
+      expect(p.stderr.toString()).not.toContain('private-invalid-value');
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
