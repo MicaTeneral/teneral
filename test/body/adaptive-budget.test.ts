@@ -1,5 +1,10 @@
+import { buildMessages } from '../../brain/memory';
+import { appendEvent, readEvents } from "../../brain/journal";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from 'bun:test';
-import { decideBudget, SENT_KIND, REFUSED_KIND, shares } from '../../body/adaptive-budget';
+import { configuredBudget, decideBudget, SENT_KIND, REFUSED_KIND, shares } from '../../body/adaptive-budget';
 import type { JournalEvent } from '../../brain/journal';
 
 const ev = (kind: string, data: unknown): JournalEvent => ({ type: 'note', kind, data } as unknown as JournalEvent);
@@ -104,4 +109,62 @@ test('a configured ceiling is valid or rejected, even when the window is known',
   }
   expect(decideBudget([], 128_000, 500).budgetChars).toBe(500);
   expect(decideBudget([], null, 500).budgetChars).toBe(500);
+});
+
+test('restart holds a small change only for the same configuration, never across a refusal', () => {
+  const env = { TENERAL_PROVIDER:'openai', TENERAL_MODEL:'gpt-5.2' };
+  const original = configuredBudget([], env);
+  const sample = ev(SENT_KIND, {restartKey:original.restartKey, budget:original.budgetChars, chars:399, input:100, cached:0});
+  expect(configuredBudget([sample], env).budgetChars).toBe(original.budgetChars);
+  expect(configuredBudget([sample,ev(REFUSED_KIND,{restartKey:original.restartKey,chars:original.budgetChars*1.24})],env).budgetChars).toBeLessThan(original.budgetChars);
+  expect(configuredBudget([sample], {...env,TENERAL_CONTEXT_CHARS:'99999'}).budgetChars).toBe(99999);
+  expect(configuredBudget([sample], {...env,TENERAL_MODEL:'gpt-5.2-pro'}).report.samples).toBe(0);
+});
+
+test('a legacy sample informs the first start but only a matching keyed send anchors the next start', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'restart-budget-'));
+  try {
+    const path = join(dir, 'journal.jsonl');
+    const env = { TENERAL_PROVIDER:'openai', TENERAL_MODEL:'gpt-5.2' };
+    appendEvent(path,'legacy',{type:'note',kind:SENT_KIND,data:{budget:897000, chars:300,input:100,cached:0}});
+    const first = configuredBudget(readEvents(path),env);
+    expect(first.budgetChars).toBe(900000);
+    appendEvent(path,'first',{type:'note',kind:SENT_KIND,data:{budget:first.budgetChars,restartKey:first.restartKey, chars:299,input:100,cached:0}});
+    const next = configuredBudget(readEvents(path),env);
+    expect(next.report.samples).toBe(1);
+    expect(next.report.charsPerToken).toBe(2.99);
+    expect(next.budgetChars).toBe(first.budgetChars);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('a legacy length refusal survives the first keyed send and expires after 16 valid sends', () => {
+  const env = { TENERAL_PROVIDER: 'openai', TENERAL_MODEL: 'gpt-5.2' };
+  const history = [ev(REFUSED_KIND, { chars: 100_000 })];
+  const first = configuredBudget(history, env);
+  expect(first.budgetChars).toBe(80_000);
+  for (let i = 1; i <= 17; i++) {
+    history.push(ev(SENT_KIND, { restartKey: first.restartKey, budget: 80_000, chars: 400, input: 100, cached: 0 }));
+    expect(configuredBudget(history, env).budgetChars).toBe(i <= 16 ? 80_000 : 1_200_000);
+  }
+});
+
+test('holding a restart estimate preserves a crowded request without changing a short one', () => {
+  const env = { TENERAL_PROVIDER: 'openai', TENERAL_MODEL: 'gpt-5.2' };
+  const previous = configuredBudget([], env);
+  const sample = ev(SENT_KIND, { restartKey: previous.restartKey, budget: previous.budgetChars, chars: 392, input: 100, cached: 0 });
+  const raw = decideBudget([sample], previous.windowTokens).budgetChars;
+  const held = configuredBudget([sample], env).budgetChars;
+  expect(raw).toBeLessThan(held);
+  for (const size of [10, 1000]) {
+    const history: JournalEvent[] = Array.from({length: size}, (_, i) => ({v: 1, id: `event-${i}`, gen: 'fixture', ts: new Date(i * 1000).toISOString(), ...(i % 2 ? {type: 'assistant' as const, text: `answer ${i} ` + 'x'.repeat(1400), toolCalls: []} : {type: 'stimulus' as const, source: 'terminal', text: `question ${i} ` + 'y'.repeat(1400)})}));
+    const layout = (budget: number) => {
+      let from: number | null = null;
+      const messages = buildMessages(history, 'fixed system', budget, undefined, {...shares(budget), shownFrom: first => { from = first; }});
+      return { from, messages };
+    };
+    const before = layout(previous.budgetChars), after = layout(held), unsmoothed = layout(raw);
+    expect(after).toEqual(before);
+    if (size === 10) expect(unsmoothed).toEqual(before);
+    else expect(unsmoothed.from).not.toBe(before.from);
+  }
 });
