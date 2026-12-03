@@ -11,7 +11,7 @@ const one = join(import.meta.dir, '..', '..', 'one');
  * PATH is a link to a program named snap, as a snap's command is. `state`: what the stand-in says the
  * agent's container is doing; with none there is no container.
  */
-async function run(docker: string, o: { snap?: boolean; args?: string[]; env?: Record<string, string>; state?: string } = {}): Promise<{ code: number; out: string; calls: string }> {
+async function run(docker: string, o: { tty?: boolean; snap?: boolean; args?: string[]; env?: Record<string, string>; state?: string } = {}): Promise<{ code: number; out: string; calls: string }> {
   const dir = mkdtempSync(join(tmpdir(), 'teneral-one-'));
   const script = join(dir, 'one');
   await Bun.write(script, await Bun.file(one).text());
@@ -32,7 +32,9 @@ async function run(docker: string, o: { snap?: boolean; args?: string[]; env?: R
   }
   writeFileSync(join(bin, 'uname'), `#!/usr/bin/env bash\nprintf '%s\\n' '${o.snap ? 'Linux' : 'Darwin'}'\n`, { mode: 0o755 });
   writeFileSync(join(bin, 'mktemp'), `#!/usr/bin/env bash\nprintf '%s\\n' '${dir}/build-output'\n`, { mode: 0o755 });
-  const child = Bun.spawn([bash!, script, ...(o.args ?? ['run', 'true'])], {
+  // Linux util-linux script supplies a terminal to exercise interactive setup.
+  const command = o.tty ? ['script', '-qec', './one setup', '/dev/null'] : [bash!, script, ...(o.args ?? ['run', 'true'])];
+  const child = Bun.spawn(command, {
     cwd: dir,
     env: { PATH: `${bin}:${process.env.PATH ?? ''}`, HOME: dir, ...o.env },
     stdout: 'pipe', stderr: 'pipe', stdin: 'ignore',
@@ -44,7 +46,7 @@ async function run(docker: string, o: { snap?: boolean; args?: string[]; env?: R
 test.skipIf(bash === null)('one warns before running a snap Docker, known by the link a snap puts on the PATH, without weakening the container flags', async () => {
   const r = await run('exit 0', { snap: true });
   expect(r.code).toBe(0);
-  expect(r.out).toContain('Snap Docker');
+  expect(r.out.match(/Snap Docker/g)).toHaveLength(1);
   expect(r.out).toContain('AppArmor');
   expect(r.out).toContain('https://github.com/RayforceDB/teneral/issues/11');
   expect(r.calls).toContain('--security-opt no-new-privileges');
@@ -280,4 +282,11 @@ test.skipIf(bash === null)('./one web runs the generation\'s own page at the por
 
   const down = await run('exit 0', { args: ['web'] });
   expect(down.code).toBe(1);
+});
+
+test.skipIf(process.platform !== 'linux' || !Bun.which('script') || !bash)('interactive setup warns before a failing first Snap Docker build', async () => {
+  const r = await run('echo BUILD_FAILED >&2; exit 1', { snap: true, tty: true });
+  expect(r.code).not.toBe(0);
+  expect(r.calls).toContain('build --quiet');
+  expect(r.out).toMatch(/Snap Docker[\s\S]*BUILD_FAILED/);
 });
