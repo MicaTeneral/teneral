@@ -1,3 +1,6 @@
+import { buildMessages } from '../../brain/memory';
+import { openStore } from '../../brain/store';
+import { library, ray } from './rayforce';
 import { LESSON_KIND, lessonText, lessons } from '../../brain/lessons';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -9,7 +12,7 @@ import { known as knownIn } from '../../brain/known';
 import { PROCEDURE_CALLS, PROCEDURE_KIND } from '../../brain/sleep';
 import { ProviderError, type ChatMessage, type Provider, type Reply } from '../../brain/provider';
 import { OUTDATED_KIND, outdatedStretches } from '../../brain/links';
-import { journalPast, shown } from '../../brain/past';
+import { journalPast, projections, shown, storePast } from '../../brain/past';
 import { EPISODE_KIND, QUARANTINE_KIND, remembered } from '../../brain/remembered';
 import { DID_NOT_FIT, memoryHealth, parseMemory, question, sleep, targetChars, waiting } from '../../brain/sleep';
 
@@ -435,3 +438,30 @@ test('a fact leads to the message that shows it: named by how it begins, in what
   // Found again, it is shown with that place, not with the note it lies in.
   expect(shown(facts[0]!, 200)).toContain(`a fact you keep; it comes from event ${told.id}`);
 });
+
+for (const store of [false, true]) for (const logbookChars of [20_000, 80_000]) test.skipIf(store && !library)(`${store ? 'database' : 'journal'} writer and turn show the same prior memories at ${logbookChars} chars`, async () => {
+  const history: JournalEvent[] = [], notes: JournalEvent[] = [];
+  for (let i = 0; i < 12; i++) {
+    const a = said(`task ${i}`, LONG), b = replied(`finished ${i}`);
+    history.push(a, b); notes.push(ev({type:'note', kind:EPISODE_KIND, data:{from:a.id,to:b.id,start:a.ts,end:b.ts,outcome:'done',title:`Entry ${i}`,text:`Detail ${i}: ` + 'x'.repeat(6000)}}));
+  }
+  history.push(said('Target conversation', LONG), replied('Checked the target.'), ...notes);
+  const s = setup([...history, said('Later message outside boundary', LONG)], [answer(MEMORY)]);
+  const asked = store ? storePast(s.journal, ray(), openStore(ray(), s.journal, undefined, projections()), false) : undefined;
+  try {
+    if (asked) {
+      expect(asked.by).toBe('store');
+      const standing = asked.standingFrom.bind(asked);
+      asked.standingFrom = (from, ...args) => {
+        if (from === 0) throw new Error('writer fell back to reading the full journal');
+        return standing(from, ...args);
+      };
+    }
+    expect(await sleep({ ...s.deps, asked, logbookChars })).toBe('remembered');
+  } finally { asked?.close(); }
+  const details = (m: ChatMessage[]) => m.flatMap(x => x.content?.match(/^Entry \d+\n\nDetail \d+:/g) ?? []);
+  const expected = details(buildMessages(history, 'SYS', 200_000, undefined, {tailChars:0,logbookChars}));
+  expect(expected.length).toBe(logbookChars === 80_000 ? 12 : 2);
+  expect(details(s.seen[0]!)).toEqual(expected);
+  expect(JSON.stringify(s.seen[0])).not.toContain('Later message outside boundary');
+}, 30_000);

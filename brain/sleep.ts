@@ -514,7 +514,7 @@ function fromPast(past: Past): Read {
 function asOfRequest(d: SleepDeps, asOf: () => JournalEvent[], episode: Episode, budget: number, ask: string, resultsChars = Number.MAX_SAFE_INTEGER): { messages: ChatMessage[]; from: number | null; cut: boolean } {
   const system = d.system();
   let shown: { from: number | null; cut: boolean } = { from: null, cut: true };
-  const view = { ask, tailChars: 0, resultsChars, shownFrom: (from: number | null, cut: boolean): void => { shown = { from, cut }; } };
+  const view = { ask, tailChars: 0, ...(d.logbookChars === undefined ? {} : { logbookChars: d.logbookChars }), resultsChars, shownFrom: (from: number | null, cut: boolean): void => { shown = { from, cut }; } };
   if (d.asked?.by === 'store') {
     try {
       const placed = d.asked.episodes().find((e) => e.first === episode.first && e.last === episode.last && e.from === episode.from);
