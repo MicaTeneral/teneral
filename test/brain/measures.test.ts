@@ -20,7 +20,7 @@ test('every measure says how it is counted, what the agent is told and asked, an
     ...Array.from({ length: 60 }, () => ev({ type: 'note', kind: 'budget.sent.v1', data: { input: 80_000, cached: 30_000, windowTokens: 272_000 } })),
     ...Array.from({ length: 6 }, (_, i) => [ev({ type: 'stimulus', source: 'terminal', text: 'Where is it?' }), ev({ type: 'assistant', text: i < 3 ? '[teneral: no reply]' : 'Here.', toolCalls: [] })]).flat(),
   ];
-  const src = source(recent);
+  const src = source(recent, { spend: { tokens: 200, cap: 250 } });
   for (const m of MEASURES as unknown as Measure[]) {
     expect(m.what.length).toBeGreaterThan(8);
     const value = m.count(src);
@@ -40,6 +40,19 @@ test('every measure says how it is counted, what the agent is told and asked, an
   // A note of an older shape, or of none, shows nothing and breaks nothing.
   expect(ownerLines({ days: 30, total: 12 })).toEqual([]);
   expect(ownerLines(null)).toEqual([]);
+});
+
+test('spend is recorded for the owner; only the last quarter of a cap asks for a decision', () => {
+  for (const [tokens, cap, asks] of [
+    [123, null, false], [1, 101, false], [75, 101, false], [76, 101, true],
+    [75, 100, true], [100, 100, true], [101, 100, true], [0, 0, true],
+  ] as const) {
+    const all = measure(source([], { spend: { tokens, cap } }));
+    const line = `own work in the last 24h: ${tokens} tokens; daily cap: ${cap ?? 'unset'}`;
+    expect(ownerLines(all.counted).find(m => m.id === 'spend')?.text).toBe(line);
+    expect(all.text.toLowerCase().includes(line)).toBe(asks);
+    expect(all.text.includes('Decide which of your own work should wait')).toBe(asks);
+  }
 });
 
 test('a measure that cannot be counted is left out, and the others are not lost for it', () => {

@@ -1,3 +1,4 @@
+import {kimiUsageCheck} from "./kimi-usage";
 import { providerFor } from '../brain/providers';
 import { dailyOwnCap } from "../brain/budget";
 import { watchJournal } from "./acceptance";
@@ -118,6 +119,7 @@ const heartbeatMinutes = Number(process.env.TENERAL_HEARTBEAT_MINUTES ?? '30');
 // Minutes of the owner's silence after which the agent is at rest, and does what is its own: memories, looking ahead, ticks. Not a number of 0 or more, or not set: the default in heart/coordinator.ts. 0: always.
 const restSet = Number(process.env.TENERAL_REST_MINUTES ?? '');
 const restMs = (process.env.TENERAL_REST_MINUTES?.trim() ?? '') !== '' && restSet >= 0 ? restSet * 60_000 : REST_MINUTES * 60_000;
+// Tokens a day that turns woken by a clock tick may spend. Unset: no cap; zero disables clock spending.
 const ownTokensDay = dailyOwnCap(process.env.TENERAL_OWN_TOKENS_DAY);
 // Hours between reports to the owner of what was done on the agent's own. Unset: 24; not positive: none.
 const reportHours = process.env.TENERAL_REPORT_HOURS === undefined ? 24 : Number(process.env.TENERAL_REPORT_HOURS) > 0 ? Number(process.env.TENERAL_REPORT_HOURS) : 0;
@@ -208,7 +210,7 @@ const subagents = new Subagents({
   more: [
     ...(program('codex') !== null && process.env.TENERAL_AUTH ? [codexDriver({ gen, program: [program('codex')!], home: join(process.env.TENERAL_AUTH, 'agents', 'codex') })] : []),
     ...(program('claude') !== null && process.env.TENERAL_AUTH ? [claudeDriver({ gen, program: [program('claude')!], home: join(process.env.TENERAL_AUTH, 'agents', 'claude') })] : []),
-    ...(program('kimi') !== null && process.env.TENERAL_AUTH ? [kimiDriver({ gen, program: [program('kimi')!], home: join(process.env.TENERAL_AUTH, 'agents', 'kimi') })] : []),
+    ...(program('kimi') !== null && process.env.TENERAL_AUTH ? [kimiDriver({ gen, quotaJournal:journal, quotaStatus:kimiUsageCheck([program("kimi")!],join(process.env.TENERAL_AUTH,"agents","kimi")), program: [program('kimi')!], home: join(process.env.TENERAL_AUTH, 'agents', 'kimi') })] : []),
   ],
   tiers: (() => { try { return tiersFrom(JSON.parse(readFileSync(join(import.meta.dir, 'agents.json'), 'utf8'))); } catch { return {}; } })(),
   ...(Number(process.env.TENERAL_AGENT_MINUTES) > 0 ? { agentMs: Math.floor(Number(process.env.TENERAL_AGENT_MINUTES) * 60_000) } : {}),
@@ -684,6 +686,7 @@ async function rest(): Promise<boolean> {
     const done = sleep({
       writer: formationWriter,
       skills: () => keptSkills(ctx),
+      ownTokensDay,
       journal, gen, specs: TOOLS.map((t) => t.spec), budgetChars: budgetChoice.budgetChars, tailChars, logbookChars,
       // While a turn runs, the pulse file says what the turn is doing, not this.
       provider: (messages, specs, options) => provider(messages, specs, { ...options, mayPulse: () => !working }),

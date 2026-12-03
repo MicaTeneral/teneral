@@ -72,6 +72,7 @@ const TITLE_CHARS = 120;
 export const QUIET = { title: 'A quiet stretch', text: 'Nothing happened that is worth remembering.' };
 
 export interface SleepDeps {
+  ownTokensDay?: number | null;
   writer?: Writer;
   journal: string;
   gen: string;

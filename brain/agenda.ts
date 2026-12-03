@@ -1,6 +1,7 @@
+import { DECISION, OBSERVATION, kimiConfigured, quotaView } from './quota-view';
 import { requestBudget } from './budget';
-import { WORKING_KIND, countedOf, type Counted } from './working';
-import { measure, workingOf, type Source } from './measures';
+import { WORKING_KIND, countedOf } from './working';
+import { MEASURES, measure, workingOf, type Source } from './measures';
 import { appendEvent, type EventBody, type JournalEvent, type Usage } from './journal';
 import { DONE_KIND, INTENTION_KIND, WORK_KIND, affected, agenda, known, knownText, type Intention, type IntentionData, type Known, type WorkState } from './known';
 import { DECISION_KIND, formationAnswer, formationQuestion, type Evidence } from './formation';
@@ -341,30 +342,36 @@ export async function reflect(d: SleepDeps, events: JournalEvent[], now = false,
   const budget = d.budgetChars - JSON.stringify(d.specs).length;
   const at = Date.parse(events.at(-1)?.ts ?? '') || Date.now();
   // How it works is counted only where there is a past to ask: read through, a journal of months is not read once more for it.
-  let working = '';
-  let tally: Counted | null = null;
+  const when = Date.now();
+  const spend = { tokens: asked?.ownSpent(when - DAY_MS) ?? ownSpend(events, when), cap: d.ownTokensDay ?? null };
+  let src: Source = { at, spend, recent: [], tools: [], lessons: [], called: () => [], notes: () => [] };
+  let list = MEASURES.filter(m => m.id === 'spend');
+  let legacy = {};
   if (asked !== undefined) {
     try {
-      // Every measure there is, from one list (brain/measures.ts): what the agent is told here is what its owner is shown from the note.
-      const src: Source = {
+      src = {
+        spend,
         at, tools: d.specs.map((spec) => spec.name).filter((name) => process.env.TENERAL_LESSONS !== '0' || name !== 'lesson'), lessons: process.env.TENERAL_LESSONS === '0' ? [] : asked.lessons().held,
         // The last days are at the journal's end: its last events are asked for, not the whole of it.
         recent: asked.standingFrom(Math.max(0, asked.count() - RECENT_EVENTS)),
         called: (since) => asked.called(since), notes: (kinds) => asked.notes(kinds),
       };
-      const all = measure(src);
-      working = all.text;
-      // The older fields stay beside the measures: the status line of the owner's terminal reads them.
-      tally = { ...countedOf(workingOf(src)), ...all.counted };
+      legacy = countedOf(workingOf(src));
+      list = [...MEASURES];
     } catch (err) {
       console.error(`[memory] how the agent works was not counted for the look ahead: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+  const all = measure(src, list);
+  const tally = { ...legacy, ...all.counted };
   // Whether this look turns to the agent itself: timed by when it last did, which the journal says.
   let turned: Turned = { review: false, outward: false };
   try { turned = turnsDue(asked === undefined ? events : asked.notes([SELF_KIND]), at); } catch { /* it is asked another day */ }
   let evidence = formation?.skipped ? formation.evidence : undefined;
-  const question = reflectQuestion(held, initiativeText(counted), at, working, turned);
+  const notes = kimiConfigured() ? asked?.notes([OBSERVATION, DECISION, 'memory.withdraw.v1']) ?? events : [];
+  const quota = quotaView(notes, when);
+  // Worker status is context, not a measure asking for action. Only quotaView asks for a quota choice.
+  const question = [reflectQuestion(held, initiativeText(counted), at, all.text, turned), quota.text].filter(Boolean).join('\n\n');
   // The ordinary frame can contain the very dialogue (or component memories) the writer refused.
   // When anything is skipped, send the agenda and measured metadata, not that frame.
   const system = d.system();
@@ -391,9 +398,14 @@ export async function reflect(d: SleepDeps, events: JournalEvent[], now = false,
     }
     if (d.signal?.aborted) return 'woken';
     usage = reply.usage;
-    const answer = evidence && formationAnswer(reply.text);
-    const looked = unfinished(reply) ?? (reply.toolCalls.length > 0 ? { problem: 'a tool was called' } : parseLook(answer ? answer.rest || 'Nothing' : reply.text));
+    const quotaLine = /^Quota choice: (defer|offline)$/m;
+    const choice = reply.text.match(quotaLine);
+    // Ignore unsolicited quota metadata without letting it hide a valid formation line.
+    const rest = choice ? reply.text.replace(quotaLine, '').trim() || (quota.pending ? 'Nothing' : '') : reply.text;
+    const answer = evidence && formationAnswer(rest);
+    const looked = unfinished(reply) ?? (reply.toolCalls.length > 0 ? { problem: 'a tool was called' } : parseLook(answer ? answer.rest || 'Nothing' : rest));
     if (!('problem' in looked)) {
+      if (quota.pending && choice) put(d, { type: 'note', kind: DECISION, data: { key: quota.key, choice: choice[1] } });
       if (answer && evidence) put(d, { type: 'note', kind: DECISION_KIND, data: { ...evidence, decision: answer.decision, reason: answer.reason } });
       // Everything set down is kept; only what it already holds, word for word, is not set down twice.
       const said = new Set(held.intentions.map((i) => i.text));
@@ -412,7 +424,7 @@ export async function reflect(d: SleepDeps, events: JournalEvent[], now = false,
         closed += 1;
       }
       // What it was shown of how it works, for the owner's status line and for whoever asks later what it was told.
-      if (tally !== null) put(d, { type: 'note', kind: WORKING_KIND, data: tally });
+      put(d, { type: 'note', kind: WORKING_KIND, data: tally });
       if (turned.review) put(d, { type: 'note', kind: SELF_KIND, data: { what: 'review' } });
       if (turned.outward) put(d, { type: 'note', kind: SELF_KIND, data: { what: 'outward' } });
       put(d, { type: 'note', kind: REFLECTION_KIND, data: { own: own.length, unsure: unsure.length, asks: asks.length, closed, ...(usage ? { usage } : {}) } });

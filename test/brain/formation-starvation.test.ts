@@ -1,7 +1,7 @@
 import { DECISION_KIND, REFUSAL_KIND } from "../../brain/formation";
 import { REFLECT_EVERY } from "../../brain/agenda";
 import { expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { projections, storePast } from '../../brain/past';
@@ -16,6 +16,24 @@ import { MERGE_COUNT, sleep } from '../../brain/sleep';
 
 const valid = { text: 'Title: Sorting cards\nOutcome: done\n\nI sorted the sample cards by colour and checked the result against the list.', toolCalls: [] };
 const refusal = () => new ProviderError('fixture input refused', 400, 'content_policy_violation');
+
+// Only configuration is inspected: neither the placeholder credential nor this command can serve requests.
+function syntheticWorker() {
+  const dir = mkdtempSync(join(tmpdir(), 'formation-worker-'));
+  const credentials = join(dir, 'agents/kimi/credentials');
+  mkdirSync(credentials, { recursive: true });
+  writeFileSync(join(credentials, 'fixture'), '');
+  writeFileSync(join(dir, 'kimi'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const env = { PATH: dir, TENERAL_AUTH: dir, TENERAL_ORGANS: '' };
+  const previous = Object.keys(env).map(key => [key, process.env[key]] as const);
+  Object.assign(process.env, env);
+  return { [Symbol.dispose]() {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  } };
+}
 
 function fixture(merge: boolean, store = false) {
   const width = merge ? MERGE_COUNT : 1;
@@ -116,6 +134,7 @@ for (const store of [false, true]) test.skipIf(store && !library)(`reopened ${st
 
 for (const store of [false, true]) for (const merge of [false, true]) {
   test.skipIf(store && !library)(`look reviews only current ${merge ? 'merge' : 'episode'} skips (${store ? 'store' : 'journal'})`, async () => {
+    using worker = syntheticWorker();
     const f = fixture(merge, store);
     const note = (kind: string, data: unknown) => appendEvent(f.journal, 'g', { type: 'note', kind, data });
     const span = { from: f.first[0], to: f.first[1], level: merge ? 2 : 1, provider: 'fixture', model: 'first' };
@@ -130,12 +149,13 @@ for (const store of [false, true]) for (const merge of [false, true]) {
     }
     const decisions = () => readEvents(f.journal).filter(e => e.type === 'note' && e.kind === DECISION_KIND);
     const answer = 'Nothing\nFormation: leave - No reason to retry.';
-    const look = async (count: number | null, text = answer) => {
+    const look = async (count: number | null, text = answer, quotaPending = false) => {
       due();
       let calls = 0;
       expect(await f.run('reopened', async messages => {
         calls++;
         const prompt = messages.filter(m => m.role === 'user').map(m => m.content).join('\n');
+        expect(prompt.includes('Add one line: Quota choice:')).toBe(quotaPending);
         if (count === null) expect(prompt).not.toContain('Formation skipped');
         else {
           expect(prompt).toContain(`after ${count} policy refusals`);
@@ -166,11 +186,19 @@ for (const store of [false, true]) for (const merge of [false, true]) {
     }
     await look(2, 'Nothing');
     expect(decisions()).toHaveLength(0);
-    await look(2);
+    const both = answer + '\nQuota choice: offline';
+    const quotaDecisions = () => readEvents(f.journal).filter(e => e.type === 'note' && e.kind === 'quota.decision.v1');
+    await look(2, both);
+    expect(quotaDecisions()).toHaveLength(0);
     expect(decisions()).toMatchObject([{ data: { ...span, count: 2, decision: 'leave', reason: 'No reason to retry.' } }]);
     await look(null, 'Nothing');
     note(REFUSAL_KIND, span);
-    await look(3);
+    const observed = Date.now();
+    const exhaustion = note('quota.observation.v1', { provider: 'kimi', status: 'exhausted', observed, expires: observed + 60_000 });
+    await look(3, both, true);
+    expect(quotaDecisions()).toMatchObject([{ data: { key: exhaustion.id, choice: 'offline' } }]);
+    expect(decisions()).toHaveLength(2);
+    expect(decisions().at(-1)).toMatchObject({ data: { ...span, count: 3, decision: 'leave' } });
     note('memory.withdraw.v1', { ids: [decisions().at(-1)!.id] });
     await look(3);
     expect(decisions()).toHaveLength(3);
