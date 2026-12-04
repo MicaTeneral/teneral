@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { renameSync, rmdirSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Outcome, TurnSpec } from '../../body/driver';
@@ -26,7 +26,7 @@ if (mode === 'broken') process.exit(0);
 say({ role: 'meta', type: 'session.resume_hint', session_id: 'ad86c75a-89e3-4b62-9de6-e3e4f055a428', command: 'kimi -r ad86c75a', content: 'To resume this session: kimi -r ad86c75a' });
 `;
 
-function stage(mode: string, o: { signedIn?: boolean; idleMs?: number; now?: () => number } = {}) {
+function stage(mode: string, o: { signedIn?: boolean; idleMs?: number; now?: () => number; durable?:boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'teneral-kimi-'));
   const work = join(root, 'work');
   mkdirSync(work);
@@ -37,7 +37,7 @@ function stage(mode: string, o: { signedIn?: boolean; idleMs?: number; now?: () 
   appendEvent(journal, 'g1', { type: 'stimulus', source: 'terminal', text: '--plan is no flag here: create b.txt.' });
   const saw = join(root, 'saw.json');
   const driver = kimiDriver({
-    gen: 'g1', program: [process.execPath, join(root, 'standin.ts')], home, idleMs: o.idleMs, now: o.now,
+    gen: 'g1', program: [process.execPath, join(root, 'standin.ts')], home, quotaJournal:o.durable?journal:undefined, idleMs: o.idleMs, now: o.now,
     env: { PATH: process.env.PATH, HOME: root, STANDIN_MODE: mode, STANDIN_SAW: saw, KIMI_API_KEY: 'somebody\'s-key' },
   });
   const stop = new AbortController();
@@ -106,4 +106,133 @@ test('Kimi Code is ready only when its program is there and the owner signed it 
   const out = stage('ok', { signedIn: false });
   expect(out.driver.ready()).toEqual({ ok: false, why: 'Kimi Code is not signed in: your owner signs it in with ./one setup agents' });
   expect(kimiDriver({ gen: 'g1', program: ['/nowhere/kimi'], home: out.home }).ready().ok).toBe(false);
+});
+
+test('restart cannot turn an outstanding worker quota hold into permission to dispatch', async()=>{
+  const at=()=>Date.parse('2026-12-01T10:00:00Z');
+  const s=stage('limit',{now:at,durable:true});
+  expect((await s.driver.turn(s.spec())).outcome).toBe('limit');
+  expect(s.driver.ready().ok).toBe(false);
+  const reopened=kimiDriver({gen:'g1',program:[process.execPath,join(s.root,'standin.ts')],home:s.home,now:at,quotaJournal:s.journal});
+  expect(reopened.ready().ok).toBe(false);
+});
+
+test('hold expiry checks status once, not a worker turn, and restores the observation', async()=>{
+ let at=Date.now(), checks=0;
+ const s=stage('limit',{now:()=>at,durable:true});
+ expect((await s.driver.turn(s.spec())).outcome).toBe('limit');
+ const open=()=>kimiDriver({gen:'g1',program:[process.execPath,join(s.root,'standin.ts')],home:s.home,quotaJournal:s.journal,now:()=>at,quotaStatus:async()=>++checks===1?'exhausted':'available'});
+ at+=1800000;const driver=open(),attempt=s.spec();expect((await driver.turn(attempt)).outcome).toBe('limit');expect(attempt.spent.requests).toBe(0);await Bun.sleep(0);
+ const observations=()=>readEvents(s.journal).filter(e=>e.type==='note'&&e.kind==='quota.observation.v1');expect(observations()).toMatchObject([{data:{status:'exhausted',observed:at}}]);
+ const {quotaView}=await import('../../brain/quota-view');for(let i=0;i<2;i++)expect(quotaView(readEvents(s.journal),at).text).toContain('Kimi worker quota: exhausted');
+ const restored=open();expect(restored.ready().ok).toBe(false);expect(checks).toBe(1);at+=86400000;expect(restored.ready().ok).toBe(false);await Bun.sleep(0);expect(open().ready().ok).toBe(true);expect(checks).toBe(2);expect(observations()).toHaveLength(2);
+});
+
+function expiredHold() {
+  const at = Date.now();
+  const s = stage('ok');
+  appendEvent(s.journal, 'g1', { type: 'note', kind: 'kimi.hold.v1', data: { until: at } });
+  const options = {
+    gen: 'g1', home: s.home, program: [process.execPath, join(s.root, 'standin.ts')],
+    quotaJournal: s.journal, now: () => at,
+  };
+  return { s, options };
+}
+
+test('expiry without a status adapter does not block dispatch', () => {
+  const { options } = expiredHold();
+  expect(kimiDriver(options).ready().ok).toBe(true);
+});
+
+for (const fault of ['unavailable', 'throw', 'timeout', 'write'] as const) {
+  test(`expired hold is not renewed on ${fault}`, async () => {
+    const { s, options } = expiredHold();
+    let calls = 0;
+    let finish!: (status: 'unavailable' | 'exhausted') => void;
+    const open = () => kimiDriver({
+      ...options, quotaStatusTimeoutMs: fault === 'timeout' ? 10 : 6000,
+      quotaStatus: async () => {
+        calls++;
+        if (fault === 'throw') throw new Error('status failed');
+        return new Promise<'unavailable' | 'exhausted'>(resolve => { finish = resolve; });
+      },
+    });
+    const driver = open();
+    expect(driver.ready().ok).toBe(false);
+    expect((await driver.turn(s.spec())).outcome).toBe('limit');
+    if (fault === 'write') {
+      renameSync(s.journal, s.journal + '.saved');
+      mkdirSync(s.journal);
+    }
+    if (fault === 'timeout') await Bun.sleep(30);
+    if (fault !== 'throw') finish(fault === 'unavailable' ? 'unavailable' : 'exhausted');
+    await Bun.sleep(0);
+    if (fault === 'write') {
+      rmdirSync(s.journal);
+      renameSync(s.journal + '.saved', s.journal);
+    }
+    expect(driver.ready().ok).toBe(true);
+    expect(open().ready().ok).toBe(true);
+    expect(calls).toBe(1);
+    expect(readEvents(s.journal).some(e => e.type === 'note' && e.kind === 'quota.observation.v1'
+      && (e.data as { status: string }).status === 'exhausted')).toBe(false);
+  });
+}
+
+test('restart during a check does not inherit a speculative hold; a newer limit wins', async () => {
+  const { options, s } = expiredHold();
+  let finish!: (status: 'exhausted') => void;
+  const driver = kimiDriver({ ...options, quotaStatus: () => new Promise(resolve => { finish = resolve; }) });
+  expect(driver.ready().ok).toBe(false);
+  const restarted = kimiDriver({ ...options, env: { STANDIN_MODE: 'limit', STANDIN_SAW: join(s.root, 'saw.json') } });
+  expect(restarted.ready().ok).toBe(true);
+  expect((await restarted.turn(s.spec())).outcome).toBe('limit');
+  const before = readEvents(s.journal);
+  finish('exhausted');
+  await Bun.sleep(0);
+  expect(readEvents(s.journal)).toEqual(before);
+  expect(driver.ready().ok).toBe(false);
+  expect(kimiDriver(options).ready().ok).toBe(false);
+});
+
+test('a real limit still gates this driver when the quota journal cannot be appended', async () => {
+  const s = stage('limit');
+  const quotaJournal = join(s.root, 'quota');
+  const driver = kimiDriver({ gen: 'g1', home: s.home, program: [process.execPath, join(s.root, 'standin.ts')],
+    quotaJournal, env: { STANDIN_MODE: 'limit', STANDIN_SAW: join(s.root, 'saw.json') } });
+  mkdirSync(quotaJournal); // Fail only quota writes, not the turn journal.
+  const end = await driver.turn(s.spec());
+  expect(end.outcome).toBe('limit');
+  expect(end.report).toContain('monthly usage limit');
+  expect(driver.ready().ok).toBe(false);
+  expect((await driver.turn(s.spec())).report).toContain('on quota hold');
+});
+
+test('failure to journal the clear consumes expiry locally without starting a check', async () => {
+  const { s, options } = expiredHold();
+  let calls = 0;
+  const driver = kimiDriver({ ...options, quotaStatus: async () => { calls++; return 'exhausted'; } });
+  renameSync(s.journal, s.journal + '.saved');
+  mkdirSync(s.journal);
+  expect(driver.ready().ok).toBe(true);
+  expect(driver.ready().ok).toBe(true);
+  await Bun.sleep(0);
+  expect(calls).toBe(0);
+});
+
+test('a restart at the exhausted observation boundary restores its hold', async () => {
+  const { s, options } = expiredHold();
+  const driver = kimiDriver({ ...options, quotaStatus: async () => 'exhausted' });
+  expect(driver.ready().ok).toBe(false);
+  await Bun.sleep(0);
+  const lines = readFileSync(s.journal, 'utf8').trimEnd().split('\n');
+  const index = lines.findIndex(line => JSON.parse(line).kind === 'quota.observation.v1');
+  expect(index).toBeGreaterThan(-1);
+  // Model process loss immediately after this append, before any subsequent write.
+  writeFileSync(s.journal, lines.slice(0, index + 1).join('\n') + '\n');
+  const script = `import { kimiDriver } from ${JSON.stringify(import.meta.resolve('../../body/driver-kimi'))};
+    console.log(kimiDriver({ ...${JSON.stringify(options)}, now: () => ${options.now()} }).ready().ok);`;
+  const restart = Bun.spawnSync([process.execPath, '-e', script]);
+  expect(restart.exitCode).toBe(0);
+  expect(restart.stdout.toString().trim()).toBe('false');
 });

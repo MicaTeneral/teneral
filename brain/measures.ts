@@ -16,8 +16,11 @@ import { WORKERS_DAYS, WORKER_NOTE, WORKING_DAYS, aloneText, countedOf, wokeOf, 
 
 const DAY_MS = 86_400_000;
 
+export interface Spend { tokens: number; cap: number | null }
+
 /** What a measure is counted from: the journal's last stretch, read once, and what the past answers without reading it. */
 export interface Source {
+  spend?: Spend;
   /** The moment the look is taken at, in ms. */
   at: number;
   /** The journal's last events, oldest first: at least the last day of them. */
@@ -42,6 +45,16 @@ export interface Measure<T = unknown> {
   /** What the owner is shown: '' when there is nothing to remark. */
   owner(value: T): string;
 }
+
+const spendText = (v: Spend) => `own work in the last 24h: ${v.tokens} tokens; daily cap: ${v.cap ?? 'unset'}`;
+const spend: Measure<Spend> = {
+  id: 'spend', what: 'rolling own-time spend',
+  count: src => src.spend ?? null,
+  // cap - floor(cap/4) is the first integer at 75%, without multiplying a safe integer cap.
+  agent: v => v.cap === null || v.tokens < v.cap - Math.floor(v.cap / 4) ? ''
+    : `${spendText(v)}. Decide which of your own work should wait`,
+  owner: spendText,
+};
 
 const percent = (part: number, whole: number): number => (whole <= 0 ? 0 : Math.round((100 * part) / whole));
 const median = (values: number[]): number => { const s = [...values].sort((a, b) => a - b); return s.length === 0 ? 0 : s[Math.floor((s.length - 1) / 2)]!; };
@@ -283,7 +296,7 @@ const asked: Measure<Asked> = {
 };
 
 /** Every measure there is. A new one is added here and nowhere else. */
-export const MEASURES: readonly Measure<never>[] = [tools, lessonsHeld, alone, woke, failures, changes, requests, waits, asked] as unknown as readonly Measure<never>[];
+export const MEASURES: readonly Measure<never>[] = [tools, lessonsHeld, alone, woke, failures, changes, requests, waits, asked, spend] as unknown as readonly Measure<never>[];
 
 /** What was counted, by the measure's key: what the look ahead leaves in its note, beside what the status line reads there. */
 export type Measured = Record<string, unknown>;
