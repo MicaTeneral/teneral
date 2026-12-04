@@ -1,8 +1,9 @@
 import { afterAll } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkValidationSpace } from '../immune/validation-space';
 
 // Where a run of the tests keeps what it makes, and the end of it.
 //
@@ -16,6 +17,21 @@ import { join } from 'node:path';
 // ends, however it ends. The stem's gates already give each run such a place (immune/gates.ts);
 // this is for a run by hand. A run that is killed outright leaves its one directory behind, by a
 // name that says what it is.
+// Bun rewrites process.argv during discovery. Only exempt a single named test
+// file, never a directory scan. If the original argv is unavailable, check.
+function focused(): boolean {
+  try {
+    const [, command, file, ...rest] = readFileSync('/proc/self/cmdline', 'utf8').split('\0').slice(0, -1);
+    return command === 'test' && !!file && (file.startsWith('./') || file.startsWith('/')) && /\.test\.[jt]sx?$/.test(file)
+      && statSync(file).isFile() && (!rest.length || (rest.length === 2 && ['-t', '--test-name-pattern'].includes(rest[0]!)));
+  } catch { return false; }
+}
+// Consume the receipt before test code spawns another process. A stale value
+// or a gate-shaped directory alone must not exempt a manual run.
+const admitted = process.env.TENERAL_ADMITTED_TEST_TMP === join(process.cwd(), '.tmp')
+  && process.env.TENERAL_ADMITTED_TEST_TMP === tmpdir();
+delete process.env.TENERAL_ADMITTED_TEST_TMP;
+if (!admitted && !focused()) checkValidationSpace(tmpdir());
 const dir = mkdtempSync(join(tmpdir(), 'teneral-test-'));
 for (const name of ['TMPDIR', 'TMP', 'TEMP']) process.env[name] = dir;
 

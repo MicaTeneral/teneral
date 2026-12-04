@@ -11,6 +11,7 @@ import { protectedChanges } from './protected';
 import { judgeCopies, judgeOutside, type OutsideOptions } from './species-rule';
 import { QUESTIONS_MIN, cloze, examine, lastResult, questionsOf, rate } from '../brain/exam';
 import { importClosure } from './closure';
+import { checkValidationSpace } from './validation-space';
 
 export interface GateResult {
   ok: boolean;
@@ -865,6 +866,15 @@ export async function runGates(
   if (checks.length === 0 && !smoke && !(opts.stemCheck ?? smoke) && organs.length === 0 && packages === null && opts.journal === undefined) return { ok: true, gate: 'all', output: '' };
   if (opts.signal?.aborted) return interrupted();
 
+  if (checks === DEFAULT_CHECKS) {
+    try {
+      const parent = join(root, '.teneral');
+      mkdirSync(parent, { recursive: true });
+      checkValidationSpace(parent);
+    } catch (err) {
+      return fault('space', err instanceof Error ? err.message : String(err));
+    }
+  }
   let tree: string;
   try {
     tree = makeGateTree(root, to);
@@ -885,7 +895,10 @@ export async function runGates(
     if (provided.problem !== undefined) return provided.interrupted ? interrupted() : (provided.unreachable ? fault : fail)('packages', provided.problem);
     if (!linkPackages(tree, provided.dir)) return fail('packages', 'body/node_modules is in the commit; it must be a directory the stem links, never a tracked one');
     for (const check of checks) {
-      const r = await runCheck(check.cmd, tree, env, { signal: opts.signal, graceMs, timeoutMs: opts.checkTimeoutMs ?? 600_000 });
+      // Bind admission to this checkout and only its default test commands.
+      const checkVars = checks === DEFAULT_CHECKS && check.bunSummary
+        ? { ...env, TENERAL_ADMITTED_TEST_TMP: env.TMPDIR! } : env;
+      const r = await runCheck(check.cmd, tree, checkVars, { signal: opts.signal, graceMs, timeoutMs: opts.checkTimeoutMs ?? 600_000 });
       if (r.interrupted) return interrupted();
       if (r.code !== 0) return fail(check.gate, r.output);
       const problem = check.bunSummary ? bunSummaryProblem(r.stderr) : null;

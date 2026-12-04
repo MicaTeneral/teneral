@@ -7,6 +7,7 @@ import { appendEvent } from '../brain/journal';
 import { GIT_NAMESPACE, KEY_FILE, WITNESS_NAMESPACE, commitSigner, ensureKey, run, signCommits, signText, signerOf, type Key } from './offerkey';
 import { approve, approved, tell, useApproval } from '../keeper/owner';
 import { isProtected } from '../immune/protected';
+import { checkValidationSpace } from '../immune/validation-space';
 import { speciesRef as resolveSpecies } from './species';
 import { authDir, userAgent } from '../brain/providers';
 
@@ -367,6 +368,11 @@ async function seedGates(root: string, commit: string, o: { provider?: string; s
     dropLeftoverGateTrees(root);
   };
   mkdirSync(join(root, '.teneral'), { recursive: true });
+  if ((o.checks ?? DEFAULT_CHECKS) === DEFAULT_CHECKS) {
+    try { checkValidationSpace(join(root, '.teneral')); } catch (err) {
+      return { ok: false, gate: 'space', fault: true, output: reasonOf(err) };
+    }
+  }
   drop();
   try {
     git(root, 'worktree', 'add', '--detach', tree, commit);

@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+import * as validation from '../../immune/validation-space';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -949,3 +950,29 @@ test('a gate run that could not be made says so apart from a verdict: git that f
   expect(await runGates(dir, 'f'.repeat(40), next, NO_CHECKS)).toMatchObject({ ok: false, gate: 'git', fault: true });
   expect((await runGates(dir, seed, 'e'.repeat(40), NO_CHECKS)).fault).toBeUndefined();
 });
+
+test('an admitted default gate does not repeat the floor in either test preload', async () => {
+  // Model one byte of pressure between admission and discovery, without filling
+  // the host disk or racing another process's writes. Keep the actual default
+  // commands, env construction, preload and Bun summary checks.
+  const { dir } = makeProject();
+  writeFiles(dir, {
+    'bunfig.toml': readFileSync(join(PROJECT, 'bunfig.toml'), 'utf8'),
+    'test/tmp.ts': readFileSync(join(PROJECT, 'test/tmp.ts'), 'utf8'),
+    'immune/arithmetic.ts': readFileSync(join(PROJECT, 'immune/validation-space.ts'), 'utf8'),
+    'immune/validation-space.ts': `import { requireValidationSpace } from './arithmetic';
+      export function checkValidationSpace(_: string) { requireValidationSpace(19_999_999_999n, undefined); }`,
+  });
+  const head = commitAll(dir, 'fixture preload');
+  const probe = spyOn(validation, 'checkValidationSpace').mockImplementation(() => {
+    validation.requireValidationSpace(20_000_000_000n, undefined);
+  });
+  try {
+    expect(await runGates(dir, head, head, DEFAULT_CHECKS, { smoke: false })).toEqual(OK);
+    expect(probe.mock.calls).toEqual([[join(dir, '.teneral')]]);
+    probe.mockImplementation(() => validation.requireValidationSpace(19_999_999_999n, undefined));
+    expect(await runGates(dir, head, head, DEFAULT_CHECKS, { smoke: false })).toMatchObject({
+      ok: false, gate: 'space', fault: true,
+    });
+  } finally { probe.mockRestore(); }
+}, SLOW);
