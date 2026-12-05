@@ -9,7 +9,6 @@ const free = [
   'heart/coordinator.ts',
   'test/heart/coordinator.test.ts',
   'test/body/loop.test.ts',
-  'BACKLOG.md',
   'body/é.ts',
 ];
 
@@ -33,8 +32,7 @@ const protectedPaths = [
   'brain',
   'brains/x.ts',
   'BODY/x.ts',
-  'backlog.md',
-  'BACKLOG.md.bak',
+  'BACKLOG.md',
   'body',
   'body/',
   'test/body',
@@ -51,8 +49,8 @@ const protectedPaths = [
   '',
 ];
 
-test('the allowlist is the agent, its tests and its notes', () => {
-  expect(FREE).toEqual(['body/', 'brain/', 'heart/', 'test/body/', 'test/brain/', 'test/heart/', 'BACKLOG.md']);
+test('the allowlist is the agent and its tests', () => {
+  expect(FREE).toEqual(['body/', 'brain/', 'heart/', 'test/body/', 'test/brain/', 'test/heart/']);
 });
 
 test('the form of memory is held for the owner inside the brain, and nothing else there is', () => {
@@ -70,5 +68,5 @@ test.each(protectedPaths)('protected: %j', (path) => {
 
 test('protectedChanges keeps only the protected ones', () => {
   expect(protectedChanges(['body/a.ts', 'stem/main.ts', 'README.md', 'BACKLOG.md', 'bun.lock']))
-    .toEqual(['stem/main.ts', 'README.md', 'bun.lock']);
+    .toEqual(['stem/main.ts', 'README.md', 'BACKLOG.md', 'bun.lock']);
 });

@@ -1,13 +1,13 @@
 /**
  * The paths a mutation changes on the agent's own word: its body (what it acts with), its brain (what
  * it thinks and remembers with: the model's provider, memory, the turn), its heart (what moves it when
- * nothing is asked of it), the tests of the three and its list of known faults. A trailing slash means anything inside that directory; anything else is one exact file.
+ * nothing is asked of it), and the tests of the three. A trailing slash means anything inside that directory; anything else is one exact file.
  *
  * At every other path a candidate holds what the species holds, or what the running generation
  * already held (immune/species-rule.ts). This is an allowlist on purpose: a file nobody thought to
  * list (a new config file, a new top-level file) is the species' by default.
  */
-export const FREE: readonly string[] = ['body/', 'brain/', 'heart/', 'test/body/', 'test/brain/', 'test/heart/', 'BACKLOG.md'];
+export const FREE: readonly string[] = ['body/', 'brain/', 'heart/', 'test/body/', 'test/brain/', 'test/heart/'];
 
 /**
  * Paths inside the free directories that are held to the species all the same: the form of

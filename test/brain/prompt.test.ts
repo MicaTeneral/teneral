@@ -257,7 +257,7 @@ test('it says what a note is and the rule it exists for', () => {
 
 test('it says that everything outside the body is the species\', that the stem holds a mutation to it with git, and that a change there is offered and never approved', () => {
   expect(flat).toMatch(/A stem supervises you, as a brainstem does: it keeps you alive, and you do not steer it\. It is code in this same repository, in `stem\/`\. Beside it are `immune\/`, .*`species\/`, .*`keeper\/`, your owner's tools\. None of that is yours alone: it is the species'/);
-  expect(flat).toMatch(/Everything outside `body\/`, `brain\/`, `heart\/`, their tests and `BACKLOG\.md` \(the stem, its tests, the project files\) is the species', and the species is the word for it/);
+  expect(flat).toMatch(/Everything outside `body\/`, `brain\/`, `heart\/` and their tests \(the stem, its tests, the project files\) is the species', and the species is the word for it/);
   expect(flat).toMatch(/2\. Gate `species`: compared with the running generation/);
   expect(flat).toMatch(/at each such path a commit holds either what your running generation holds or what the species holds/);
   expect(flat).toMatch(/the stem checks with git and nobody is asked about/);

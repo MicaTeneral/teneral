@@ -1189,7 +1189,7 @@ setInterval(() => {}, 1000);
 });
 
 test('a generation that changes its body alone is run by the stem that promoted it, with no trial', async () => {
-  const { dir, p, seed, next } = withStem({ 'BACKLOG.md': 'more\n', 'test/body/a.test.ts': 'x\n' });
+  const { dir, p, seed, next } = withStem({ 'body/b.ts': '// more\n', 'test/body/a.test.ts': 'x\n' });
   expect(await supervise({ root: dir, ...QUIET })).toBe('stopped');
   expect(JSON.parse(readFileSync(p.state, 'utf8'))).toEqual({ current: next, previous: seed });
   expect(existsSync(p.trial)).toBe(false);

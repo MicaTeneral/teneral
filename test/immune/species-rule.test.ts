@@ -16,7 +16,7 @@ const SEED = {
   'stem/k.ts': 'export const k = 1;\n', 'stem/launch.json': '{ "launcher": 1 }\n', 'keeper/talk.ts': 'export const talk = 1;\n', 'immune/gates.ts': 'export const gates = 1;\n',
   'brain/journal.ts': 'export const form = 1;\n', 'body/a.ts': 'export const a = 1;\n', 'README.md': 'one\n',
 };
-const AREA = '`body/`, `brain/`, `heart/`, `test/body/`, `test/brain/`, `test/heart/`, `BACKLOG.md`';
+const AREA = '`body/`, `brain/`, `heart/`, `test/body/`, `test/brain/`, `test/heart/`';
 
 /** An install: the owner's checkout on `main`, which is the species here, and the agent's workspace on the lineage branch. */
 function local(files: Record<string, string> = SEED) {
@@ -93,7 +93,7 @@ test('a change to the body alone passes with no species ref at all, and with no 
   // The owner's checkout on no branch and no remote: nothing says which ref is the species.
   git(root, 'checkout', '-q', '--detach');
   expect(speciesBase(root, seed)).toMatchObject({ problem: expect.stringContaining('nothing says which ref is the species') });
-  const next = change(work, { 'body/a.ts': 'export const a = 2;\n', 'test/body/a.test.ts': '// a\n', 'BACKLOG.md': 'more\n' });
+  const next = change(work, { 'body/a.ts': 'export const a = 2;\n', 'test/body/a.test.ts': '// a\n', 'heart/h.ts': '// h\n' });
   expect(await gate(work, seed, next, { launcher: null })).toEqual(PASSED);
   expect(await runGates(work, seed, next, NO_CHECKS)).toEqual(PASSED);
 });
